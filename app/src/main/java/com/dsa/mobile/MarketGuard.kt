@@ -1,14 +1,12 @@
 package com.dsa.mobile
 
-import kotlin.math.abs
-
 /**
  * v2.12.35 可成交性 / 风控状态判定（端侧纯规则，无网络依赖）。
  *
  * 口径对照 A 股交易规则：
  * - 主板（60/00 开头）涨跌幅 ±10%；创业板（300/301）、科创板（688/689）±20%；北交所（43/83/87/88/920）±30%。
  * - 停牌 / 当日无成交：成交额为 0 或成交量为 0。
- * - 一字涨停：最高≈最低且封住涨停价，排队也未必成交，买入侧置灰排后；跌停一字同理，卖出侧不可成交。
+ * - 一字涨停：最高≈最低且封住涨停价；跌停一字同理。当前仅在选股明细里作状态标注，不参与入选剔除。
  * - 字段缺失（high/low/volume 为 0 的数据源）时退化为仅按涨跌幅阈值近似判断，不做一字板强判。
  */
 object MarketGuard {
@@ -64,21 +62,11 @@ object MarketGuard {
         return Tradability.OK
     }
 
-    /** 选股买入侧是否应剔除：停牌、封涨停（买不进）、封跌停（不接）一律不入选 */
-    fun shouldExcludeForBuy(st: ScreenStock): Boolean =
-        tradability(st) != Tradability.OK
-
     /** 状态中文标签（供结果行 / 明细展示） */
     fun label(st: ScreenStock): String = when (tradability(st)) {
         Tradability.OK -> ""
         Tradability.SUSPENDED -> "停牌/无成交"
         Tradability.LIMIT_UP -> if (isOneWord(st)) "一字涨停·买不进" else "封涨停·买不进"
         Tradability.LIMIT_DOWN -> if (isOneWord(st)) "一字跌停" else "封跌停"
-    }
-
-    /** 当日振幅（%），高低价缺失返回 0 */
-    fun amplitudePct(st: ScreenStock): Double {
-        if (st.high <= 0.0 || st.low <= 0.0 || st.price <= 0.0) return 0.0
-        return abs(st.high - st.low) / st.price * 100.0
     }
 }
