@@ -21,6 +21,7 @@ class MultiAgentActivity : BaseActivity() {
     private var name = ""
     private var done = false
     private var analyzing = false
+    private var riskStyle = MultiAgent.STYLE_CONSERVATIVE
 
     private val stages = listOf(
         "基本面分析师", "所属板块", "情绪分析师", "新闻分析师", "技术分析师",
@@ -37,7 +38,10 @@ class MultiAgentActivity : BaseActivity() {
 
         code = intent.getStringExtra("code") ?: ""
         name = intent.getStringExtra("name") ?: code
-        binding.maTitle.text = "$name（$code）"
+        riskStyle = intent.getStringExtra("riskStyle") ?: Prefs.maRiskStyle(this)
+        if (riskStyle != MultiAgent.STYLE_AGGRESSIVE) riskStyle = MultiAgent.STYLE_CONSERVATIVE
+        val styleLabel = if (riskStyle == MultiAgent.STYLE_AGGRESSIVE) "激进 · 左侧抄底" else "保守 · 顺势稳健"
+        binding.maTitle.text = "$name（$code）\n$styleLabel"
 
         stages.forEach { label ->
             val row = TextView(this).apply {
@@ -102,7 +106,8 @@ class MultiAgentActivity : BaseActivity() {
                 // v2.12.43：读取已录入持仓（无则按无持仓视角分析）
                 val holding = Prefs.loadHolding(this, code)
                 val result = MultiAgent.run(
-                    this, code, name, summary, news, newsStatus, holding
+                    this, code, name, summary, news, newsStatus, holding,
+                    style = riskStyle
                 ) { label, status, detail ->
                     runOnUiThread { updateStage(label, status, detail) }
                 }
@@ -151,7 +156,8 @@ class MultiAgentActivity : BaseActivity() {
                                 horizon = result.horizon,
                                 holdCost = holdCost,
                                 holdShares = holdShares,
-                                holdCash = holdCash
+                                holdCash = holdCash,
+                                riskStyle = riskStyle
                             )
                         )
                     }
@@ -167,6 +173,7 @@ class MultiAgentActivity : BaseActivity() {
                             .putExtra("date", result.date)
                             .putExtra("report", reportText)
                             .putExtra("readonly", true)
+                            .putExtra("risk_style", riskStyle)
                     )
                     startActivity(
                         Intent(this, ReportActivity::class.java)
@@ -177,6 +184,7 @@ class MultiAgentActivity : BaseActivity() {
                             .putExtra("date", result.date)
                             .putExtra("report", reportText)
                             .putExtra("readonly", true)
+                            .putExtra("risk_style", riskStyle)
                     )
                     finish()
                 }

@@ -203,6 +203,24 @@ object Screening {
             vrMin = 1.0, turnoverMin = 1.0, turnoverMax = 12.0,
             changeMin = 0.0, changeMax = 7.0, amountMin = 8e7
         ),
+        // v2.12.71 短线·周内涨停前瞻：小中盘弹性 + 温和蓄势放量，快照技术面多头，
+        // 寻找未来一周左右具备冲板潜力、但当日尚未大涨透支的标的（概率性前瞻，非涨停承诺）。
+        ScreenStrategy(
+            "短线·周内涨停前瞻", 0.55,
+            priceMin = 3.0, priceMax = 60.0, mvMin = 20.0, mvMax = 120.0,
+            peMin = 0.0, peMax = 200.0,
+            vrMin = 1.2, turnoverMin = 1.5, turnoverMax = 12.0,
+            changeMin = -2.0, changeMax = 5.5, amountMin = 6e7
+        ),
+        // v2.12.73 3倍放量：当日成交量 ≥ 前40日均量 3 倍；市值 >100 亿；
+        // 排除 ST/创业板/科创板/北交所/跌停板/一字板（板块与市值在截面预筛，放量比/一字/跌停在日K复核）。
+        // v2.12.76：严格对齐同花顺一句话选股 8 条条件——图1 无成交额/换手/涨幅/PE 等限制，故去掉成交额下限。
+        // v2.12.77：复核门槛不变，通过后按因子分+快照综合分加权的综合评分排序展示；40 日量比放入分项备查。
+        ScreenStrategy(
+            "3倍放量", 0.6,
+            mvMin = 100.0,
+            excludeBoards = setOf("CHINEXT", "STAR", "BSE")
+        ),
         // 自定义策略...（参数在 App 内编辑保存）
         ScreenStrategy("自定义策略...", 0.35)
     )
@@ -382,6 +400,22 @@ object Screening {
                 p.activityHighVr = 7.0; p.activityHighTurnover = 15.0
                 p.stabilityHotChange = 7.0; p.stabilityHighTurnover = 13.0; p.stabilityHighVr = 5.0
             }
+            "短线·周内涨停前瞻" -> {
+                // 周内冲板前瞻：当日温和蓄势不追高，60 日已大涨则防透支；量能/换手温和放大，极端过热扣分
+                p.momentumChaseStart = 5.0; p.momentumChasePenalty = 13.0; p.momentumDownsideStart = -2.5
+                p.momentumOverheat = 42.0
+                p.activityIdealVr = 2.0; p.activityIdealTurnover = 4.0
+                p.activityHighVr = 7.0; p.activityHighTurnover = 16.0
+                p.stabilityHotChange = 6.5; p.stabilityHighTurnover = 13.0; p.stabilityHighVr = 6.0
+            }
+            "3倍放量" -> {
+                // 量能爆发型：活跃度（量比/换手）给高分区间，动量适度容忍；极端过热与高换手仍扣分
+                p.momentumChaseStart = 6.0; p.momentumChasePenalty = 12.0
+                p.momentumOverheat = 50.0
+                p.activityIdealVr = 3.0; p.activityIdealTurnover = 6.0
+                p.activityHighVr = 9.0; p.activityHighTurnover = 20.0
+                p.stabilityHotChange = 8.0; p.stabilityHighTurnover = 16.0; p.stabilityHighVr = 7.0
+            }
         }
         return p
     }
@@ -481,6 +515,16 @@ object Screening {
                 "momentum" to 0.32, "activity" to 0.28, "liquidity" to 0.16,
                 "stability" to 0.12, "reversal" to 0.06, "value" to 0.06
             )
+            // 周内涨停前瞻：动量 + 活跃度主导（资金关注与上攻动能），流动性把关，稳定性/反转/估值辅助减分
+            "短线·周内涨停前瞻" -> mapOf(
+                "momentum" to 0.34, "activity" to 0.30, "liquidity" to 0.18,
+                "stability" to 0.10, "reversal" to 0.05, "value" to 0.03
+            )
+            // 3倍放量：活跃度（量能爆发）+ 动量主导，流动性把关，稳定性/反转/估值辅助减分
+            "3倍放量" -> mapOf(
+                "activity" to 0.36, "momentum" to 0.30, "liquidity" to 0.18,
+                "stability" to 0.08, "reversal" to 0.05, "value" to 0.03
+            )
             else -> mapOf(
                 "value" to 0.22, "liquidity" to 0.18, "momentum" to 0.20,
                 "activity" to 0.15, "stability" to 0.12, "reversal" to 0.05
@@ -494,8 +538,7 @@ object Screening {
     fun applyFilters(list: List<ScreenStock>, s: ScreenStrategy): List<ScreenStock> {
         return list.filter { st ->
             if (st.name.contains("ST") || st.name.contains("退")) return@filter false
-            // v2.12.35：可成交性复核——停牌/无成交、封涨停（买不进）、封跌停（不接）一律剔除
-            if (MarketGuard.shouldExcludeForBuy(st)) return@filter false
+            if (s.excludeBoards.isNotEmpty() && boardGroup(st.code) in s.excludeBoards) return@filter false
             s.priceMin?.let { if (st.price < it) return@filter false }
             s.priceMax?.let { if (st.price > it) return@filter false }
             s.mvMin?.let { if (st.totalMv < it) return@filter false }

@@ -896,12 +896,25 @@ class StockDetailActivity : BaseActivity() {
             return
         }
         val nm = quote?.name ?: code
-        Notifier.showRunning(this, code, "multi", "「$nm」多智能体分析中")
-        startActivity(
-            Intent(this, MultiAgentActivity::class.java)
-                .putExtra("code", code)
-                .putExtra("name", nm)
-        )
+        val labels = arrayOf("保守（顺势稳健）", "激进（左侧抄底）")
+        val values = arrayOf(MultiAgent.STYLE_CONSERVATIVE, MultiAgent.STYLE_AGGRESSIVE)
+        var sel = if (Prefs.maRiskStyle(this) == MultiAgent.STYLE_AGGRESSIVE) 1 else 0
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("选择分析风格")
+            .setSingleChoiceItems(labels, sel) { _, which -> sel = which }
+            .setPositiveButton("开始分析") { _, _ ->
+                val style = values[sel]
+                Prefs.saveMaRiskStyle(this, style)
+                Notifier.showRunning(this, code, "multi", "「$nm」多智能体分析中")
+                startActivity(
+                    Intent(this, MultiAgentActivity::class.java)
+                        .putExtra("code", code)
+                        .putExtra("name", nm)
+                        .putExtra("riskStyle", style)
+                )
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     /** 刷新详情页顶部显示的当前 AI 模型 */

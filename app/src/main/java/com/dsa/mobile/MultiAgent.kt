@@ -198,13 +198,30 @@ object MultiAgent {
             "终审需与交易员决策、持仓盈亏和持仓周期一致：交易员基于破位或明显浮亏建议减仓/止损且证据成立时，不得改判观望；" +
             "浮盈趋势延续可批准持有或加仓；短线决策快进快出，中长线/长线容忍正常回踩；无持仓才给新建仓位结论。必须给出最终决策与信心评分，作为整个分析流程的结论；只输出规定格式的终审结论，不写权衡过程、角色自述或备选方案。"
 
+    // ===================== 分析风格（保守 / 激进） =====================
+    const val STYLE_CONSERVATIVE = "conservative"
+    const val STYLE_AGGRESSIVE = "aggressive"
+
+    /** 注入到交易员/风控/组合经理的本次风格约束；保守为现状顺势口径，激进为左侧抄底口径 */
+    private fun styleBrief(style: String): String = if (style == STYLE_AGGRESSIVE) {
+        "【本次分析风格：激进 · 左侧抄底】\n" +
+            "- 侧重在超跌、低位企稳、估值有安全边际时寻找左侧分批建仓机会，不必等趋势完全转强；\n" +
+            "- 无持仓时，评分中性偏上、RSI 超卖或缩量止跌、贴近重要支撑，可给分批低吸建议，仓位可比顺势口径更积极；\n" +
+            "- 允许回踩支撑时分批补仓摊薄成本，但必须设明确止损；止损位以内的短期浮亏可容忍，不因单日回调草率离场；\n" +
+            "- 止损可设于近期低点或关键均线下方，留出合理波动空间，同时仍需提示下行风险与仓位上限。"
+    } else {
+        "【本次分析风格：保守 · 顺势稳健】\n" +
+            "- 以趋势与量能确认为准，趋势未转强前以观望为主，不做逆势抄底；\n" +
+            "- 评分达到买入门槛再给新建仓位，破位或浮亏超限坚决减仓/止损，不补仓摊薄。"
+    }
+
     // ===================== 文本工具 =====================
 
     /** 决策文本 → 方向标签；强烈信号优先；加仓归买入、减仓/清仓归卖出；无法判定返回空串 */
     private fun signalFromText(text: String): String = when {
         text.contains("强烈买入") -> "强烈买入"
         text.contains("强烈卖出") -> "强烈卖出"
-        text.contains("加仓") || text.contains("买入") -> "买入"
+        text.contains("加仓") || text.contains("买入") || text.contains("低吸") -> "买入"
         text.contains("减仓") || text.contains("清仓") || text.contains("卖出") -> "卖出"
         text.contains("观望") || text.contains("持有") || text.contains("否决") -> "观望"
         else -> ""
@@ -405,11 +422,18 @@ object MultiAgent {
     }
 
     /** v2.12.43 研究经理本地兜底：依据综合评分裁决多空倾向 */
-    private fun localResearchManager(s: Snap): String = buildString {
+    private fun localResearchManager(s: Snap, aggressive: Boolean = false): String = buildString {
         val bias = when {
-            s.score >= 60 -> "偏多"
-            s.score >= 45 -> "均衡"
-            else -> "偏空"
+            aggressive -> when {
+                s.score >= 50 -> "偏多"
+                s.score >= 35 -> "均衡"
+                else -> "偏空"
+            }
+            else -> when {
+                s.score >= 60 -> "偏多"
+                s.score >= 45 -> "均衡"
+                else -> "偏空"
+            }
         }
         appendLine("倾向：$bias")
         append("关键依据：综合评分 ${s.score}/100，信号「${s.signal}」")
@@ -420,32 +444,43 @@ object MultiAgent {
         append("。")
     }
 
-    private fun localTrader(s: Snap, holding: Holding? = null, days: Int? = null): String = buildString {
+    private fun localTrader(s: Snap, holding: Holding? = null, days: Int? = null, aggressive: Boolean = false): String = buildString {
         val h = holding?.takeIf { it.valid }
         val pnlPct = if (h != null && s.price > 0 && h.cost > 0) (s.price / h.cost - 1.0) * 100 else Double.NaN
         val horizon = Holding.normalizeHorizon(h?.horizon)
         val dir = when {
-            h == null -> if (s.score >= 70) "买入" else "观望"
-            !pnlPct.isNaN() && pnlPct <= -5.0 && s.score < 55 -> "减仓"
-            !pnlPct.isNaN() && pnlPct <= -5.0 -> if (horizon == Holding.HORIZON_SHORT) "卖出" else "减仓"
-            !pnlPct.isNaN() && pnlPct > 5.0 && s.score >= 70 -> "持有"
+            h == null -> when {
+                aggressive -> if (s.score >= 55) "买入" else if (s.score >= 45) "分批低吸" else "观望"
+                else -> if (s.score >= 70) "买入" else "观望"
+            }
+            !pnlPct.isNaN() && pnlPct <= -5.0 && s.score < (if (aggressive) 50 else 55) -> "减仓"
+            !pnlPct.isNaN() && pnlPct <= -5.0 ->
+                if (horizon == Holding.HORIZON_SHORT && !aggressive) "卖出" else "减仓"
+            !pnlPct.isNaN() && pnlPct > 5.0 && s.score >= (if (aggressive) 55 else 70) -> "持有"
             !pnlPct.isNaN() && pnlPct < 0.0 ->
-                if (horizon == Holding.HORIZON_SHORT && s.score < 50) "观望" else "持有"
-            else -> if (s.score >= 70) "买入" else "观望"
+                if (horizon == Holding.HORIZON_SHORT && s.score < (if (aggressive) 45 else 50)) "观望" else "持有"
+            else -> when {
+                aggressive -> if (s.score >= 55) "买入" else "观望"
+                else -> if (s.score >= 70) "买入" else "观望"
+            }
         }
         val pos = when {
-            s.score >= 80 -> "8"
-            s.score >= 70 -> "6"
-            s.score >= 55 -> "4"
+            s.score >= 80 -> if (aggressive) "9" else "8"
+            s.score >= 70 -> if (aggressive) "7" else "6"
+            s.score >= 55 -> if (aggressive) "5" else "4"
             s.score >= 45 -> "3"
             else -> "2"
         }
         appendLine("方向：$dir")
-        appendLine("仓位建议：${pos}成仓（依据综合评分 ${s.score}/100 折算）")
+        appendLine("仓位建议：${pos}成仓（依据综合评分 ${s.score}/100 折算${if (aggressive) " · 激进左侧口径" else ""}）")
         if (s.price > 0) {
             val buy = if (s.ma5 > 0 && s.ma5 < s.price) s.ma5 else s.price
             val buyNote = if (buy == s.ma5) "按 MA5 回踩估算" else "按现价估算"
-            val stop = if (s.ma20 > 0 && s.ma20 < s.price) s.ma20 else s.price * 0.95
+            val stop = when {
+                s.ma20 > 0 && s.ma20 < s.price -> if (aggressive) s.ma20 * 0.97 else s.ma20
+                aggressive -> s.price * 0.93
+                else -> s.price * 0.95
+            }
             appendLine("理想买入点：${f2(buy)} 元（$buyNote）")
             appendLine("止损价位：${f2(stop)} 元")
             appendLine("止盈目标：${f2(s.price * 1.08)} 元（第一目标，按现价 +8% 估算）；${f2(s.price * 1.15)} 元（第二目标，按现价 +15% 估算）")
@@ -468,48 +503,67 @@ object MultiAgent {
         else -> if (score >= 70) "波段(数周)" else "短线(数日)"
     }
 
-    private fun localRisk(s: Snap): String = buildString {
+    private fun localRisk(s: Snap, aggressive: Boolean = false): String = buildString {
         val level = when {
-            s.score >= 75 -> "低"
-            s.score >= 50 -> "中"
-            else -> "高"
+            aggressive -> when {
+                s.score >= 70 -> "低"
+                s.score >= 45 -> "中"
+                else -> "高"
+            }
+            else -> when {
+                s.score >= 75 -> "低"
+                s.score >= 50 -> "中"
+                else -> "高"
+            }
         }
         appendLine("风险等级：$level")
         appendLine(
             "主要风险：" + (if (s.risks.isNotBlank()) s.risks else "趋势与量能信号偏弱，短线波动可能加大")
         )
         if (s.price > 0 && s.ma20 > 0) {
-            appendLine("止损是否合理：是，建议以 MA20（${f2(s.ma20)} 元）作为中期防线，跌破即减仓")
+            appendLine(
+                if (aggressive) "止损是否合理：是，可在 MA20（${f2(s.ma20)} 元）下方留出波动空间，有效跌破再减仓"
+                else "止损是否合理：是，建议以 MA20（${f2(s.ma20)} 元）作为中期防线，跌破即减仓"
+            )
         } else {
-            appendLine("止损是否合理：建议以近期低点下方 2% 作为止损位")
+            appendLine("止损是否合理：建议以近期低点下方 ${if (aggressive) "3%" else "2%"} 作为止损位")
         }
-        append("仓位建议：${when { s.score >= 75 -> "6"; s.score >= 50 -> "4"; else -> "2" }}成仓以内，单票不超过总仓位三成。")
+        val cap = when {
+            aggressive -> when { s.score >= 70 -> "7"; s.score >= 45 -> "5"; else -> "3" }
+            else -> when { s.score >= 75 -> "6"; s.score >= 50 -> "4"; else -> "2" }
+        }
+        append("仓位建议：${cap}成仓以内，单票不超过总仓位${if (aggressive) "四成" else "三成"}。")
     }
 
-    private fun localPortfolio(s: Snap, holding: Holding? = null, days: Int? = null): String = buildString {
+    private fun localPortfolio(s: Snap, holding: Holding? = null, days: Int? = null, aggressive: Boolean = false): String = buildString {
         val h = holding?.takeIf { it.valid }
         val pnlPct = if (h != null && s.price > 0 && h.cost > 0) (s.price / h.cost - 1.0) * 100 else Double.NaN
         val horizon = Holding.normalizeHorizon(h?.horizon)
+        val buyGate = if (aggressive) 55 else 70
         val dec = when {
-            h != null && !pnlPct.isNaN() && pnlPct <= -5.0 && s.score < 55 -> "减仓"
+            h != null && !pnlPct.isNaN() && pnlPct <= -5.0 && s.score < (if (aggressive) 50 else 55) -> "减仓"
             h != null && !pnlPct.isNaN() && pnlPct <= -5.0 ->
-                if (horizon == Holding.HORIZON_SHORT) "批准卖出" else "减仓"
+                if (horizon == Holding.HORIZON_SHORT && !aggressive) "批准卖出" else "减仓"
             h != null && !pnlPct.isNaN() && pnlPct > 5.0 -> "持有"
-            s.score >= 70 -> "批准买入"
+            s.score >= buyGate -> "批准买入"
             else -> "观望"
         }
         appendLine("最终决策：$dec")
-        appendLine("仓位上限：${when { s.score >= 80 -> "8"; s.score >= 70 -> "6"; s.score >= 50 -> "4"; else -> "2" }}成")
+        val cap = when {
+            aggressive -> when { s.score >= 80 -> "9"; s.score >= 70 -> "7"; s.score >= 50 -> "5"; else -> "3" }
+            else -> when { s.score >= 80 -> "8"; s.score >= 70 -> "6"; s.score >= 50 -> "4"; else -> "2" }
+        }
+        appendLine("仓位上限：${cap}成")
         appendLine("持有期：${horizonLabel(horizon, s.score)}")
         appendLine("信心评分：${s.score}")
-        append("理由：综合评分 ${s.score}/100、信号「${s.signal}」")
+        append("理由：综合评分 ${s.score}/100、信号「${s.signal}」${if (aggressive) "（激进左侧口径）" else ""}")
         if (h != null) {
             append("，持仓周期 $horizon")
             days?.let { append("，已持有 $it 个自然日") }
         }
         if (h != null && !pnlPct.isNaN()) append("，现持仓浮动 ${if (pnlPct >= 0) "+" else ""}${f2(pnlPct)}%")
         append(if (s.risks.isNotBlank()) "，主要制约为${s.risks}。" else "，无额外制约。")
-        append("若后续量能配合且守住 MA10，可再评估加仓。")
+        append(if (aggressive) "若回踩支撑且缩量止跌，可分批低吸。" else "若后续量能配合且守住 MA10，可再评估加仓。")
     }
 
     // ===================== 流水线 =====================
@@ -758,8 +812,11 @@ object MultiAgent {
         news: List<NewsApi.NewsItem>,
         newsStatus: String = "",
         holding: Holding? = null,
+        style: String = STYLE_CONSERVATIVE,
         onStage: (String, String, String) -> Unit
     ): Result {
+        val aggressive = style == STYLE_AGGRESSIVE
+        val styleText = styleBrief(style)
         val profiles = Prefs.llmProfiles(ctx)
         val active = Prefs.llmActiveIndex(ctx).coerceIn(0, (profiles.size - 1).coerceAtLeast(0))
         val cur = profiles.getOrNull(active)
@@ -982,38 +1039,38 @@ object MultiAgent {
 
         // ---- 3. 研究经理汇总：多空辩论后裁决更强一方，再交交易员（对齐 TradingAgents Research Manager） ----
         onStage("研究经理", "汇总中", "")
-        val researchRaw = ask(TASK_RESEARCH_MGR, extra = "【多空辩论结论】\n$debate", temp = 0.3, maxTokens = 380)
-        val research = researchRaw.ifBlank { localResearchManager(snap).also { degraded++ } }.let { stripHeading(it) }
+        val researchRaw = ask(TASK_RESEARCH_MGR, extra = "$styleText\n\n【多空辩论结论】\n$debate", temp = 0.3, maxTokens = 380)
+        val research = researchRaw.ifBlank { localResearchManager(snap, aggressive).also { degraded++ } }.let { stripHeading(it) }
         onStage("研究经理", "完成", research)
 
         // ---- 4. 交易员（结合研究经理裁决、辩论与现有持仓给加减仓建议） ----
         onStage("交易员", "决策中", "")
         val traderRaw = ask(
             TASK_TRADER,
-            extra = "【研究经理汇总】\n$research\n\n【多空辩论结论】\n$debate\n\n$evidenceBlock\n\n$holdingBlock",
+            extra = "$styleText\n\n【研究经理汇总】\n$research\n\n【多空辩论结论】\n$debate\n\n$evidenceBlock\n\n$holdingBlock",
             temp = 0.3, maxTokens = 520
         )
-        val trader = traderRaw.ifBlank { localTrader(snap, holding, holdDays).also { degraded++ } }.let { stripHeading(it) }
+        val trader = traderRaw.ifBlank { localTrader(snap, holding, holdDays, aggressive).also { degraded++ } }.let { stripHeading(it) }
         onStage("交易员", "完成", trader)
 
         // ---- 5. 风控（结合现有仓位评估集中度与浮亏承受） ----
         onStage("风险管理", "评估中", "")
         val riskRaw = ask(
             TASK_RISK,
-            extra = "$holdingBlock\n\n【交易员决策】\n$trader",
+            extra = "$styleText\n\n$holdingBlock\n\n【交易员决策】\n$trader",
             temp = 0.3, maxTokens = 420
         )
-        val risk = riskRaw.ifBlank { localRisk(snap).also { degraded++ } }.let { stripHeading(it) }
+        val risk = riskRaw.ifBlank { localRisk(snap, aggressive).also { degraded++ } }.let { stripHeading(it) }
         onStage("风险管理", "完成", risk)
 
         // ---- 6. 组合经理 ----
         onStage("组合经理", "终审中", "")
         val portfolioRaw = ask(
             TASK_PORTFOLIO,
-            extra = "【交易员决策】\n$trader\n\n【风险评估】\n$risk\n\n$holdingBlock",
+            extra = "$styleText\n\n【交易员决策】\n$trader\n\n【风险评估】\n$risk\n\n$holdingBlock",
             temp = 0.3, maxTokens = 420
         )
-        val portfolio = portfolioRaw.ifBlank { localPortfolio(snap, holding, holdDays).also { degraded++ } }.let { stripHeading(it) }
+        val portfolio = portfolioRaw.ifBlank { localPortfolio(snap, holding, holdDays, aggressive).also { degraded++ } }.let { stripHeading(it) }
         onStage("组合经理", "完成", portfolio)
 
         if (degraded > 0) Log.i("MultiAgent", "本次有 $degraded 个环节由本地规则补全")

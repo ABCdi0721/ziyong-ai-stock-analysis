@@ -17,6 +17,8 @@ class ReportActivity : BaseActivity() {
     private var time = ""
     private var report = ""
     private var readonly = false
+    /** v2.12.80 本次分析风格：conservative / aggressive（旧记录为空） */
+    private var riskStyle = ""
     /** v2.12.1 收藏：指向历史报告唯一 id，0 表示还没落库 */
     private var historyId = 0L
     private var favorited = false
@@ -37,9 +39,16 @@ class ReportActivity : BaseActivity() {
         report = intent.getStringExtra("report") ?: ""
         readonly = intent.getBooleanExtra("readonly", false)
         historyId = intent.getLongExtra("history_id", 0L)
+        riskStyle = intent.getStringExtra("risk_style") ?: ""
 
         binding.reportTitle.text = "$name（$code）"
-        binding.reportSub.text = if (time.isBlank()) "$date · 信号：$signal" else "$date $time · 信号：$signal"
+        val styleTag = when (riskStyle) {
+            MultiAgent.STYLE_AGGRESSIVE -> " · 激进"
+            MultiAgent.STYLE_CONSERVATIVE -> " · 保守"
+            else -> ""
+        }
+        binding.reportSub.text =
+            (if (time.isBlank()) "$date · 信号：$signal" else "$date $time · 信号：$signal") + styleTag
         binding.reportScore.text = score.toString()
         binding.reportContent.text = report
 
@@ -50,7 +59,8 @@ class ReportActivity : BaseActivity() {
                 this, HistoryReport(
                     code = code, name = name, date = date,
                     score = score, signal = signal, report = report,
-                    time = time.ifBlank { Prefs.clock() }
+                    time = time.ifBlank { Prefs.clock() },
+                    riskStyle = riskStyle
                 )
             )
             Toast.makeText(this, "已保存到历史报告", Toast.LENGTH_SHORT).show()
@@ -83,7 +93,8 @@ class ReportActivity : BaseActivity() {
                 this, HistoryReport(
                     code = code, name = name, date = date,
                     score = score, signal = signal, report = report,
-                    time = time.ifBlank { Prefs.clock() }
+                    time = time.ifBlank { Prefs.clock() },
+                    riskStyle = riskStyle
                 )
             )
             historyId = id

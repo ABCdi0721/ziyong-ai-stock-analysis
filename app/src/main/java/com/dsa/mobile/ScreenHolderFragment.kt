@@ -46,7 +46,7 @@ class ScreenHolderFragment : Fragment() {
         }
         // v2.11.0：按名称/代码搜索股票 → 点选进详情页
         b.searchCard.setOnClickListener {
-            StockSearchDialog.show(requireContext(), "搜索股票") { code, _ ->
+            StockSearchDialog.show(requireContext(), "搜索股票 / ETF") { code, _ ->
                 startActivity(
                     Intent(requireContext(), StockDetailActivity::class.java)
                         .putExtra("code", code)

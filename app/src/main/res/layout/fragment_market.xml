@@ -313,6 +313,47 @@
                         android:orientation="horizontal" />
                 </HorizontalScrollView>
 
+                <!-- 涨跌分布标题 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="10dp">
+
+                    <TextView
+                        android:id="@+id/distTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="涨跌分布"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:textColor="?attr/dsaText" />
+
+                    <TextView
+                        android:id="@+id/distMedian"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text=""
+                        android:textSize="11sp"
+                        android:textColor="?attr/dsaText2" />
+                </LinearLayout>
+
+                <!-- 涨跌分布柱状图：底端对齐基线，柱子向上长 -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/distChart"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -369,44 +410,14 @@
                         android:textColor="?attr/dsaText2" />
                 </LinearLayout>
 
+                <!-- 底部统计行：上涨 / 平盘 / 下跌 家数（数据源无停牌字段，不展示） -->
                 <LinearLayout
+                    android:id="@+id/breadthStatsRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_marginTop="14dp">
-
-                    <TextView
-                        android:id="@+id/distTitle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="涨跌分布"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:textColor="?attr/dsaText" />
-
-                    <TextView
-                        android:id="@+id/distMedian"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text=""
-                        android:textSize="11sp"
-                        android:textColor="?attr/dsaText2" />
-                </LinearLayout>
-
-                <HorizontalScrollView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:scrollbars="none">
-
-                    <LinearLayout
-                        android:id="@+id/distChart"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal" />
-                </HorizontalScrollView>
+                    android:layout_marginTop="12dp"
+                    android:baselineAligned="false" />
             </LinearLayout>
 
             <!-- 红色警示卡（大圆角） -->

@@ -130,6 +130,7 @@ class FavoriteFragment : Fragment() {
                 .putExtra("report", h.report)
                 .putExtra("readonly", true)
                 .putExtra("history_id", h.id)
+                .putExtra("risk_style", h.riskStyle)
         )
     }
 

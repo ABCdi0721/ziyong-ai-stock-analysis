@@ -51,10 +51,15 @@ data class ScreenStock(
     val volume: Long = 0L        // 成交量（手/股，0 辅助判断停牌）
 )
 
-/** v2.5.1 板块标识：创业板→-创，科创板→-科，其他→空（用于股票名称后缀） */
+/** 场内 ETF 代码段：沪市 510/511/512/513/515/516/517/518/588，深市 159；6 位数字 */
+fun isEtfCode(code: String): Boolean =
+    Regex("^(510|511|512|513|515|516|517|518|588|159)\\d{3}$").matches(code.trim())
+
+/** v2.5.1 板块标识：创业板→-创，科创板→-科，场内 ETF→-ETF，其他→空（用于股票名称后缀） */
 fun boardSuffix(code: String): String = when {
     code.startsWith("300") || code.startsWith("301") -> "-创"
     code.startsWith("688") -> "-科"
+    isEtfCode(code) -> "-ETF"
     else -> ""
 }
 
@@ -230,7 +235,9 @@ data class HistoryReport(
     /** 本次建议所基于的持仓快照（无持仓时为空） */
     val holdCost: String = "",
     val holdShares: String = "",
-    val holdCash: String = ""
+    val holdCash: String = "",
+    /** v2.12.80 本次分析风格：conservative / aggressive（旧记录为空，按未标注处理） */
+    val riskStyle: String = ""
 )
 
 /** 选股策略 */
@@ -244,7 +251,8 @@ data class ScreenStrategy(
     val vrMin: Double? = null, val vrMax: Double? = null,   // 量比上下限
     val turnoverMin: Double? = null, val turnoverMax: Double? = null,
     val changeMin: Double? = null, val changeMax: Double? = null,
-    val amountMin: Double? = null         // 成交额下限(元)
+    val amountMin: Double? = null,         // 成交额下限(元)
+    val excludeBoards: Set<String> = emptySet()  // 排除板块（boardGroup：STAR/CHINEXT/BSE/MAIN/OTHER）
 )
 
 /** 历史选股单只股票（精简） */

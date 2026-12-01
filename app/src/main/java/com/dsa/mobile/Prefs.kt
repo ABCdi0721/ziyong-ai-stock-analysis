@@ -268,6 +268,12 @@ object Prefs {
         sp(ctx).edit().putString("token_mode", m).apply()
     }
     fun isLean(ctx: Context): Boolean = tokenMode(ctx) == "lean"
+
+    /** 多智能体分析风格：conservative=保守（顺势稳健，现状口径）；aggressive=激进（左侧抄底） */
+    fun maRiskStyle(ctx: Context): String = sp(ctx).getString("ma_risk_style", "conservative") ?: "conservative"
+    fun saveMaRiskStyle(ctx: Context, v: String) {
+        sp(ctx).edit().putString("ma_risk_style", v).apply()
+    }
     /** 选股数据源：auto / eastmoney / tushare / tickflow / tencent / miaoxiang / futu */
     fun screenSource(ctx: Context): String = sp(ctx).getString("screen_source", "auto") ?: "auto"
 
@@ -800,7 +806,8 @@ object Prefs {
                 horizon = o.optString("horizon", ""),
                 holdCost = o.optString("hold_cost", ""),
                 holdShares = o.optString("hold_shares", ""),
-                holdCash = o.optString("hold_cash", "")
+                holdCash = o.optString("hold_cash", ""),
+                riskStyle = o.optString("risk_style", "")
             )
         }
         // v2.9.6 迁移：给旧记录补一个稳定的 id（按列表位置生成，只补一次）
@@ -841,6 +848,7 @@ object Prefs {
                     .put("hold_cost", h.holdCost)
                     .put("hold_shares", h.holdShares)
                     .put("hold_cash", h.holdCash)
+                    .put("risk_style", h.riskStyle)
             )
         }
         sp(ctx).edit().putString("history", arr.toString()).apply()

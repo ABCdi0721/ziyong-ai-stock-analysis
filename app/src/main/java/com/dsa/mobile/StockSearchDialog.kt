@@ -31,7 +31,7 @@ object StockSearchDialog {
                 worker?.interrupt()
                 if (q.isEmpty()) {
                     adapter.submit(emptyList())
-                    b.searchStatus.text = "输入名称或代码，如 五粮液 / 000858"
+                    b.searchStatus.text = "输入名称或代码，如 五粮液 / 510300"
                     return
                 }
                 b.searchStatus.text = "搜索中…"
@@ -45,7 +45,7 @@ object StockSearchDialog {
                         if (q != b.searchInput.text.toString().trim()) return@runOnUiThread // 已被新输入取代
                         adapter.submit(hits)
                         b.searchStatus.text =
-                            if (hits.isEmpty()) "未找到匹配的 A 股" else "匹配 ${hits.size} 只 · 点选"
+                            if (hits.isEmpty()) "未找到匹配的股票 / ETF" else "匹配 ${hits.size} 只 · 点选"
                     }
                 }.also { it.start() }
             }

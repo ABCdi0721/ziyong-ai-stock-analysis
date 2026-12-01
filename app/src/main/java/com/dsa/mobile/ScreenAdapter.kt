@@ -98,9 +98,11 @@ class ScreenAdapter(
             parts[k]?.let { "$zh ${it.toInt()}" }
         }.joinToString(" · ")
         val guard = MarketGuard.label(st)
+        val volLine = parts["volRatio"]?.let { "40日量比 ${"%.2f".format(it)} 倍" }
         return buildList {
             if (factorLine.isNotBlank()) add(factorLine)
             if (penaltyLine.isNotBlank()) add(penaltyLine)
+            if (volLine != null) add(volLine)
             if (guard.isNotBlank()) add(guard)
         }.joinToString("\n").ifBlank { "分项数据不足" }
     }

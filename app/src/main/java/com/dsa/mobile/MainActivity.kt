@@ -80,14 +80,21 @@ class MainActivity : BaseActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
 
-        setupAmbient()
+        applyAmbientLayer()
         setupDock()
         setupPager()
         setupGlobalMascot()
     }
 
-    /** v2.12.63：全局液态玻璃氛围光晕层（主色径向光斑，深浅/预设主色自适应） */
-    private fun setupAmbient() {
+    /** v2.12.63：全局液态玻璃氛围光晕层（主色径向光斑，深浅/预设主色自适应）
+     *  v2.12.65：启用自定义背景图时不再叠加光斑，避免主色渐变蒙在用户图片上；纯色背景时保留氛围 */
+    private fun applyAmbientLayer() {
+        val hasBg = Prefs.themeBgImage(this) != "none"
+        if (hasBg) {
+            binding.ambientLayer.visibility = View.GONE
+            return
+        }
+        binding.ambientLayer.visibility = View.VISIBLE
         binding.ambientLayer.setGlassContent(this) { colors ->
             GlassAmbientBackground(colors = colors, modifier = Modifier.fillMaxSize())
         }
@@ -262,6 +269,7 @@ class MainActivity : BaseActivity() {
         // v2.12.64：替换背景图时文件名不变、主题 key 不变，需主动重绘根背景，
         // 否则返回主界面仍是旧图，要杀进程重开才生效。
         binding.root.post { ThemeManager.applyBgToRoot(binding.root, this) }
+        applyAmbientLayer()
         val key = ThemeManager.themeKey(this)
         if (lastThemeKey != null && lastThemeKey != key) {
             lastThemeKey = key

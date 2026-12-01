@@ -241,24 +241,40 @@ class MarketFragment : Fragment() {
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginEnd = dp(6) }
+                layoutParams = LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = dp(2) }
             }
-            col.addView(TextView(ctx).apply {
+            // 柱轨道：固定高度，柱子贴基线向上长；家数紧贴柱顶、随柱高浮动
+            val track = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(72)
+                )
+            }
+            track.addView(TextView(ctx).apply {
                 text = bucket.count.toString()
-                textSize = 10f
+                textSize = 9f
                 setTextColor(color)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(1) }
             })
-            val barH = (dp(4) + dp(106) * bucket.count / max).coerceAtLeast(dp(4))
-            col.addView(View(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(18), barH)
+            val barH = (dp(3) + dp(56) * bucket.count / max).coerceAtLeast(dp(3))
+            track.addView(View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(11), barH)
                 setBackgroundColor(color)
                 alpha = 0.85f
             })
+            col.addView(track)
+            // 柱底：涨跌幅度区间标签，与柱子同宽居中对齐
             col.addView(TextView(ctx).apply {
                 text = bucket.label
-                textSize = 10f
+                textSize = 9f
                 setTextColor(themeColor(ATTR_TEXT2))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT)
             })
             b.distChart.addView(col)
         }
@@ -281,6 +297,7 @@ class MarketFragment : Fragment() {
             setBarWeight(b.breadthDownBar, 0f)
             setBarWeight(b.breadthFlatBar, 0f)
             setBarWeight(b.breadthUpBar, 0f)
+            b.breadthStatsRow.removeAllViews()
             return
         }
         val total = (up + down + flat).coerceAtLeast(1)
@@ -292,6 +309,45 @@ class MarketFragment : Fragment() {
         setBarWeight(b.breadthFlatBar, flat.toFloat() / total)
         setBarWeight(b.breadthUpBar, up.toFloat() / total)
         b.breadthFlatBar.setBackgroundColor(themeColor(ATTR_SURFACE2))
+        renderStatsRow(up, down, flat)
+    }
+
+    /** 底部统计行：上涨 / 平盘 / 下跌 家数（数据源无停牌字段，不展示停牌） */
+    private fun renderStatsRow(up: Int, down: Int, flat: Int) {
+        val row = binding?.breadthStatsRow ?: return
+        row.removeAllViews()
+        addStatPill(row, "上涨", up, UP_RED)
+        addStatPill(row, "平盘", flat, themeColor(ATTR_TEXT2))
+        addStatPill(row, "下跌", down, DOWN_GREEN)
+    }
+
+    private fun addStatPill(row: LinearLayout, label: String, count: Int, valueColor: Int) {
+        val ctx = requireContext()
+        val pill = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_pill_surface)
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginEnd = dp(8) }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        pill.addView(TextView(ctx).apply {
+            text = label
+            textSize = 12f
+            setTextColor(themeColor(ATTR_TEXT2))
+        })
+        pill.addView(TextView(ctx).apply {
+            text = "${count}家"
+            textSize = 13f
+            paint.isFakeBoldText = true
+            setTextColor(valueColor)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = dp(6) }
+        })
+        row.addView(pill)
     }
 
     private fun setBarWeight(v: View, weight: Float) {

@@ -678,10 +678,11 @@ class ScreeningActivity : BaseActivity() {
         binding.screenStatus.text = "正在获取全市场数据…"
         Thread {
             // v2.4.0：短线·今日买入走专用流程（拉日K → 快照分析 → 只保留"买入"信号）
-            // v2.12.30：短线·强势突破复用同一快照引擎，L3 复核在 analyzeShortSignal 内按策略名加门槛
+            // v2.12.30：短线·强势突破复用同一快照引擎
             // v2.12.31：#1/#2/#4/#5/#7 五个仓原始策略同样走短线快照引擎
+            // 短线二次复核已回退至 v2.12.22 口径：仅按快照买入信号保留，不再叠加额外否决
             val shortScreenNames = setOf(
-                "短线·今日买入", "短线·强势突破",
+                "短线·今日买入", "短线·强势突破", "短线·周内涨停前瞻", "3倍放量",
                 "#1 均线多头强势", "#2 回调低振幅买入", "#4 指标共振选股",
                 "#5 双均线动量", "#7 唐奇安窄幅突破"
             )
@@ -857,9 +858,15 @@ class ScreeningActivity : BaseActivity() {
 
         all = enrichWithZhitu(all)
 
-        // 预筛 + 多因子评分 → Top 100 候选（并发拉日K）
+        // 预筛 + 多因子评分 → 候选（并发拉日K）。
+        // 「3倍放量」是纯硬条件型策略，不按因子分排序截断；候选仅按成交额降序取前 500 控制复核容量（非条件门槛），
+        // 复核仍以 40 日量比 ≥3 为准。其余短线策略保持因子分 Top100。
         val filtered = Screening.applyFilters(all, strategy)
-        val preCand = Screening.score(filtered, strategy, Prefs.riskWeight(this).toDouble(), Prefs.costWeight(this).toDouble()).take(100)
+        val scoredAll = Screening.score(filtered, strategy, Prefs.riskWeight(this).toDouble(), Prefs.costWeight(this).toDouble())
+        val preCand = if (strategy.name == "3倍放量") {
+            val byCode = scoredAll.associateBy { it.first.code }
+            filtered.sortedByDescending { it.amount }.take(500).mapNotNull { byCode[it.code] }
+        } else scoredAll.take(100)
         if (preCand.isEmpty()) {
             runOnUiThread {
                 binding.screenStatus.text = "全市场 ${all.size} 只（$source），预筛后无候选"
@@ -873,22 +880,29 @@ class ScreeningActivity : BaseActivity() {
         var failCount = 0
         try {
             val futures = preCand.map { (st, factor, _) ->
-                executor.submit<Triple<ScreenStock, Double, Double>> {
-                    Triple(st, factor, analyzeShortSignal(st, strategy))
+                executor.submit<Triple<ScreenStock, Double, SignalEval?>> {
+                    if (strategy.name == "3倍放量") Triple(st, factor, analyzeVolumeBreakout(st))
+                    else Triple(st, factor, analyzeShortSignal(st))
                 }
             }
             val shortList = mutableListOf<Triple<ScreenStock, Double, Map<String, Double>>>()
             futures.forEachIndexed { i, f ->
                 try {
-                    val (st, factor, signalScore) = f.get()
-                    if (signalScore > 0) {
-                        // 混合口径：0.6 截面因子分 + 0.4 快照信号分；「短线·今日买入」沿用纯快照分
-                        val mixedNames = setOf(
-                            "短线·强势突破", "#1 均线多头强势", "#2 回调低振幅买入",
-                            "#4 指标共振选股", "#5 双均线动量", "#7 唐奇安窄幅突破"
-                        )
-                        val finalScore = if (strategy.name in mixedNames)
-                            shortFactorW * factor + (1 - shortFactorW) * signalScore else signalScore
+                    val (st, factor, eval) = f.get()
+                    if (strategy.name == "3倍放量") {
+                        // 放量硬门槛：40 日量比 ≥3、非跌停、非一字板；未通过剔除。
+                        // 通过后按 因子分×权重 + 快照综合分×权重 计综合评分，右侧展示综合分并按其降序；量比写入分项备查。
+                        if (eval != null) {
+                            val finalScore = shortFactorW * factor + (1 - shortFactorW) * eval.score
+                            val parts = preCand[i].third.toMutableMap().apply { put("volRatio", eval.ratio) }
+                            shortList.add(Triple(st, finalScore, parts))
+                        }
+                    } else if (strategy.name == "短线·今日买入") {
+                        // 纯快照语义：仅保留买入/强烈买入信号
+                        if (eval != null && eval.buy) shortList.add(Triple(st, eval.score, preCand[i].third))
+                    } else {
+                        // 混合口径：不设信号硬门槛，截面因子分与快照综合分加权；日K失败已按中性 50 兜底
+                        val finalScore = shortFactorW * factor + (1 - shortFactorW) * (eval?.score ?: 50.0)
                         // v2.12.35：透传截面因子分项（含风险/成本惩罚），供结果行展开打分依据
                         shortList.add(Triple(st, finalScore, preCand[i].third))
                     }
@@ -898,7 +912,7 @@ class ScreeningActivity : BaseActivity() {
                 val done = i + 1
                 runOnUiThread { binding.screenStatus.text = "短线快照分析 $done/${futures.size}…" }
             }
-            // 按快照综合评分降序，取前 30
+            // 按综合评分降序，取前 30
             val scored = shortList.sortedByDescending { it.second }.take(30)
 
             // v2.6.1：信号标签移入专用徽标位（sSignal），sNews 位保留给新闻；文本不再带"信号："前缀
@@ -922,11 +936,16 @@ class ScreeningActivity : BaseActivity() {
             )
 
             val failHint = if (failCount > 0) "，分析失败 $failCount 只" else ""
+            val resultLabel = when (strategy.name) {
+                "短线·今日买入" -> "快照信号买入"
+                "3倍放量" -> "放量入选"
+                else -> "入围"
+            }
             runOnUiThread {
                 binding.btnRunScreen.isEnabled = true
                 running = false
                 binding.screenStatus.text =
-                    "全市场 ${all.size} 只（$source）→ 预筛 ${filtered.size} 只 → 快照信号买入 ${scored.size} 只$failHint"
+                    "全市场 ${all.size} 只（$source）→ 预筛 ${filtered.size} 只 → $resultLabel ${scored.size} 只$failHint"
                 resultItems = scored
                 resultNews = emptyMap()
                 resultSignals = signalMap
@@ -1349,60 +1368,55 @@ class ScreeningActivity : BaseActivity() {
         return bars
     }
 
-    private fun analyzeShortSignal(st: ScreenStock, strategy: ScreenStrategy): Double {
-        try {
+    /** 快照信号评估结果：score 为 0~100 综合分；valid=false 表示日K拉取失败/数据不足，score 按中性 50 兜底；buy 为是否买入信号；ratio 为放量策略的 40 日量比 */
+    private data class SignalEval(val score: Double, val valid: Boolean, val buy: Boolean, val ratio: Double = 0.0)
+
+    /**
+     * 单只短线信号：拉日K → 快照分析。混合策略不再以买入信号作硬门槛，综合分直接参与
+     * 因子/信号混合排序；日K失败或数据不足按中性 50 兜底，不据此剔除。
+     */
+    private fun analyzeShortSignal(st: ScreenStock): SignalEval {
+        return try {
             val bars = fetchSnapshotKline(st.code)
             val r = Analyzer.analyze(bars, st.code)
-            if (r.buySignal != "BUY" && r.buySignal != "STRONG_BUY") return 0.0
-            // L3 快照复核门槛（按策略名分设；#4 指标共振仅要求快照买入信号，不加额外门槛）
-            when (strategy.name) {
-                "短线·强势突破" -> {
-                    if (r.volumeStatus == "HEAVY_VOLUME_DOWN") return 0.0   // 放量下跌否决
-                    if (r.rsi12 < 40.0) return 0.0                            // 弱势不入选
-                    val trendOk = r.nearBreakout || r.currentPrice >= r.ma20 ||
-                        r.trendStatus in setOf("STRONG_BULL", "BULL")
-                    if (!trendOk) return 0.0                                  // 需临近突破或站上MA20/多头
-                    if (r.range4d > 15.0) return 0.0                          // 高波动剔除
-                }
-                "#1 均线多头强势" -> {
-                    // #1：均线多头或站上 MA20 确认趋势
-                    val trendOk = r.trendStatus in setOf("STRONG_BULL", "BULL") ||
-                        r.currentPrice >= r.ma20
-                    if (!trendOk) return 0.0
-                }
-                "#2 回调低振幅买入" -> {
-                    // #2 #020：近 4 日低振幅（≤10%）且回踩不破 MA5
-                    if (r.range4d > 10.0) return 0.0
-                    if (r.currentPrice < r.ma5) return 0.0
-                }
-                "#5 双均线动量" -> {
-                    // #5：站上 MA5 且 MA5≥MA10（双均线多头排列代理）
-                    if (r.currentPrice < r.ma5 || r.ma5 < r.ma10) return 0.0
-                }
-                "#7 唐奇安窄幅突破" -> {
-                    // #7：临近 20 日高点或窄幅整理，且近 4 日振幅 ≤15%
-                    if (!(r.nearBreakout || r.tightRange)) return 0.0
-                    if (r.range4d > 15.0) return 0.0
-                }
-            }
-            // v2.12.35 A1：低波风险腿——年化实现波动 / Parkinson 波动作为风险输入；
-            // 窗口不足（annVol=0）中性不罚；极端高波否决，偏高波动对信号分折让。
-            var score = r.signalScore.toDouble()
-            val ann = r.annVol
-            val pk = r.parkinsonVol
-            if (ann > 55.0 || pk > 55.0) return 0.0
-            if (ann > 45.0 || pk > 45.0) score *= 0.9
-
-            // v2.12.35 B2：候选层量能稳定性——近 5 日均量较近 20 日骤降（流动性收缩）排后；
-            // 「缩量回踩」策略本身以缩量为特征，豁免该否决。
-            if (bars.size >= 20 && strategy.name != "缩量回踩") {
-                val v5 = bars.takeLast(5).map { it.volume }.average()
-                val v20 = bars.takeLast(20).map { it.volume }.average()
-                if (v20 > 0 && v5 / v20 < 0.4) return 0.0
-            }
-            return score
+            val buy = r.buySignal == "BUY" || r.buySignal == "STRONG_BUY"
+            SignalEval(r.signalScore.toDouble(), true, buy)
         } catch (e: Exception) {
-            return 0.0
+            SignalEval(50.0, false, false)
+        }
+    }
+
+    /**
+     * v2.12.73 「3倍放量」日K复核：
+     * 当日成交量 ≥ 前 40 个交易日平均成交量的 3 倍；排除封跌停、一字板。
+     * 返回 null 表示未通过（剔除）；通过时 score 取快照综合分参与评分排序，ratio 承载 40 日量比供分项展示。
+     * 数据不足或拉取失败返回 null（不据此兜底放行）。
+     */
+    private fun analyzeVolumeBreakout(st: ScreenStock): SignalEval? {
+        return try {
+            val bars = fetchSnapshotKline(st.code)
+            if (bars.size < 41) return null
+            val last = bars.last()
+            val prev40 = bars.subList(bars.size - 41, bars.size - 1)
+            val avgVol = prev40.map { it.volume }.average()
+            if (avgVol <= 0.0 || last.volume <= 0L) return null
+            val volRatio40 = last.volume / avgVol
+            if (volRatio40 < 3.0) return null
+
+            val prevClose = bars[bars.size - 2].close
+            val limit = MarketGuard.limitPct(st.code)
+            if (prevClose > 0.0) {
+                val chg = (last.close / prevClose - 1) * 100
+                // 排除封跌停
+                if (chg <= -(limit - 0.3)) return null
+                // 排除一字板：振幅极小且贴涨停/跌停板
+                val amp = if (last.close > 0.0) (last.high - last.low) / last.close * 100 else 100.0
+                if (amp <= 0.5 && (chg >= limit - 1.0 || chg <= -(limit - 1.0))) return null
+            }
+            val r = Analyzer.analyze(bars, st.code)
+            SignalEval(r.signalScore.toDouble(), true, true, volRatio40)
+        } catch (e: Exception) {
+            null
         }
     }
 

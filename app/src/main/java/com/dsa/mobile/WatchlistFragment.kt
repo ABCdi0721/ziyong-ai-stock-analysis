@@ -31,7 +31,7 @@ class WatchlistFragment : Fragment() {
         b.watchlistRecycler.adapter = adapter
         // v2.11.0：+ 弹窗从"只输代码"升级为按名称/代码搜索后点选添加
         b.fabAdd.setOnClickListener {
-            StockSearchDialog.show(requireContext(), "添加自选股") { code, name ->
+            StockSearchDialog.show(requireContext(), "添加自选（股票 / ETF）") { code, name ->
                 if (Prefs.inWatchlist(requireContext(), code)) {
                     Toast.makeText(requireContext(), "$name 已在自选列表", Toast.LENGTH_SHORT).show()
                 } else {
