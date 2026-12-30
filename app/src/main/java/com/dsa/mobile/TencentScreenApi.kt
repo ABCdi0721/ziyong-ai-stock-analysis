@@ -12,6 +12,8 @@ import org.json.JSONObject
  */
 object TencentScreenApi {
 
+    private const val ALT_HOST = "proxy.finance.qq.com"
+
     private const val RANK_URL =
         "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList?board_code=aStock&sort_type=price&direct=down&offset=%d&count=200"
     private const val MAX_PAGES = 30
@@ -44,13 +46,15 @@ object TencentScreenApi {
 
     private fun fetchPage(offset: Int): List<ScreenStock> {
         val url = RANK_URL.format(offset)
-        val resp = Http.get(
-            url,
-            mapOf(
-                "Referer" to "https://stockapp.finance.qq.com/",
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+        val resp = TencentGuard.call(ALT_HOST) {
+            Http.get(
+                url,
+                mapOf(
+                    "Referer" to "https://stockapp.finance.qq.com/",
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                )
             )
-        )
+        }
         val data = JSONObject(resp).optJSONObject("data") ?: return emptyList()
         val list = data.optJSONArray("rank_list") ?: return emptyList()
         val out = mutableListOf<ScreenStock>()

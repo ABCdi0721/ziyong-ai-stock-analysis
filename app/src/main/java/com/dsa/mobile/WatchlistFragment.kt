@@ -15,6 +15,8 @@ class WatchlistFragment : Fragment() {
 
     private var binding: FragmentWatchlistBinding? = null
     private val items = mutableListOf<Pair<String, Quote?>>()
+    /** v2.12.104：各只股票的支撑 / 压力位（后台算好塞进来，adapter 直接取，用并发 Map 避免读写竞争） */
+    private val levels = java.util.concurrent.ConcurrentHashMap<String, PriceLevels.Levels>()
     private lateinit var adapter: StockAdapter
     private var refreshing = false
 
@@ -23,7 +25,7 @@ class WatchlistFragment : Fragment() {
     ): View {
         val b = FragmentWatchlistBinding.inflate(inflater, container, false)
         binding = b
-        adapter = StockAdapter(items,
+        adapter = StockAdapter(items, levels,
             onClick = { code -> openDetail(code) },
             onLongClick = { code -> confirmRemove(code) }
         )
@@ -76,7 +78,42 @@ class WatchlistFragment : Fragment() {
                 }
                 adapter.notifyDataSetChanged()
             }
+            // v2.12.104：行情到位后补支撑 / 压力（优先用当日日K缓存，未命中才拉一次并落缓存）
+            fillLevels(codes, quotes)
         }.start()
+    }
+
+    /**
+     * 每只算一次支撑 / 压力：先读当日日K缓存（选股或上次打开详情时留下的），
+     * 没有再拉一次日K并写回缓存，之后同一交易日不再重复请求。
+     */
+    private fun fillLevels(codes: List<String>, quotes: Map<String, Quote>) {
+        val ctx = context ?: return
+        for (code in codes) {
+            val q = quotes[code] ?: continue
+            if (q.price <= 0) continue
+            var bars = SnapshotCache.getKline(ctx, code)
+            if (bars == null || bars.size < 20) {
+                bars = try {
+                    TencentApi.fetchDailyKlineAlt(code, 320)
+                } catch (e1: Exception) {
+                    try {
+                        EastmoneyApi.fetchDailyKline(code, 320)
+                    } catch (e2: Exception) {
+                        emptyList()
+                    }
+                }
+                if (bars.isNotEmpty()) SnapshotCache.putKline(ctx, code, bars)
+            }
+            val lv = PriceLevels.compute(bars, q.price) ?: continue
+            levels[code] = lv
+            activity?.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                val idx = items.indexOfFirst { it.first == code }
+                if (idx >= 0) adapter.notifyItemChanged(idx)
+            }
+            if (!isAdded) return
+        }
     }
 
     private fun confirmRemove(code: String) {

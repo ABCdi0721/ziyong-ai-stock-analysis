@@ -47,7 +47,7 @@ class StockDetailActivity : BaseActivity() {
 
         binding.btnAiAnalyze.setOnClickListener { startAiAnalyze() }
         binding.btnMultiAgent.setOnClickListener { openMultiAgent() }
-        binding.btnBacktest.setOnClickListener { openBacktest() }
+        binding.btnChat.setOnClickListener { openChat() }
         binding.btnNewsAnalyze.setOnClickListener { startNewsAnalyze() }
         binding.btnBoardRate.setOnClickListener { openBoardRate() }
         binding.btnHistoryReport.setOnClickListener { openHistory() }
@@ -896,11 +896,17 @@ class StockDetailActivity : BaseActivity() {
             return
         }
         val nm = quote?.name ?: code
-        val labels = arrayOf("保守（顺势稳健）", "激进（左侧抄底）")
-        val values = arrayOf(MultiAgent.STYLE_CONSERVATIVE, MultiAgent.STYLE_AGGRESSIVE)
-        var sel = if (Prefs.maRiskStyle(this) == MultiAgent.STYLE_AGGRESSIVE) 1 else 0
+        // v2.12.102：左侧交易 / 右侧交易合并为「自动分析」——点击后先按真实行情判定该用哪一侧，再走完整链路
+        val labels = arrayOf(
+            "自动分析（按行情判定左侧 / 右侧）",
+            "隔夜套利（杨永兴战法）"
+        )
+        val values = arrayOf(MultiAgent.STYLE_AUTO, MultiAgent.STYLE_OVERNIGHT)
+        // 旧存档的 conservative/aggressive/right/left 已在 Prefs 里一次性迁移为 auto，这里只回显隔夜
+        val curStyle = MultiAgent.normalizeStyle(Prefs.maRiskStyle(this))
+        var sel = if (curStyle == MultiAgent.STYLE_OVERNIGHT) 1 else 0
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("选择分析风格")
+            .setTitle("选择分析方式")
             .setSingleChoiceItems(labels, sel) { _, which -> sel = which }
             .setPositiveButton("开始分析") { _, _ ->
                 val style = values[sel]
@@ -966,11 +972,16 @@ class StockDetailActivity : BaseActivity() {
         }
     }
 
-    private fun openBacktest() {
+    /** v2.12.93：AI 对话（替换原 A 股回测入口），使用当前选中的大模型配置 */
+    private fun openChat() {
         val nm = quote?.name ?: code
-        Notifier.showRunning(this, code, "backtest", "「$nm」A股回测中")
+        if (!Prefs.hasLlmConfig(this)) {
+            Toast.makeText(this, "请先在大模型设置中填写 API 地址、Key 和模型名", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, SettingsActivity::class.java))
+            return
+        }
         startActivity(
-            Intent(this, BacktestActivity::class.java)
+            Intent(this, ChatActivity::class.java)
                 .putExtra("code", code)
                 .putExtra("name", nm)
         )

@@ -48,11 +48,8 @@ class HistoryAdapter(
             }
             append(" · ")
             append(h.signal)
-            // v2.12.80：回标本次分析风格（旧记录为空不标注）
-            when (h.riskStyle) {
-                MultiAgent.STYLE_AGGRESSIVE -> append(" · 激进")
-                MultiAgent.STYLE_CONSERVATIVE -> append(" · 保守")
-            }
+            // v2.12.99：回标本次分析风格（右侧/左侧/隔夜），旧存档的 conservative/aggressive 经归一同样显示；旧记录为空不标注
+            if (h.riskStyle.isNotBlank()) append(MultiAgent.styleTag(h.riskStyle))
             // v2.12.1：已收藏的报告在列表里带星标，便于一眼识别
             if (h.favorite) append("  ★")
         }

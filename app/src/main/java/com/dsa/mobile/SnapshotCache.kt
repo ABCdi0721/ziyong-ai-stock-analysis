@@ -21,6 +21,7 @@ object SnapshotCache {
     private const val SNAP_FILE = "snapshot_cache.json"
     private const val TTL_MS = 5 * 60 * 1000L
     private const val KLINE_LRU = 60
+    private const val KLINE_DIR = "kline_cache"
 
     private data class KlineEntry(val savedAt: Long, val bars: List<KLineBar>)
 
@@ -114,23 +115,85 @@ object SnapshotCache {
         )
     }
 
-    // ---------- 日K（进程内 LRU） ----------
+    // ---------- 日K（内存 LRU 前置 + 当日文件持久化） ----------
 
-    fun getKline(code: String): List<KLineBar>? = synchronized(klineMem) {
-        val e = klineMem[code] ?: return null
-        // 会话内不过期，仅 LRU 淘汰；命中后置到尾部
-        klineMem.remove(code)
-        klineMem[code] = e
-        e.bars
+    /** 取命中的日K：先查内存 LRU，未命中读当日缓存文件；跨交易日或文件缺失返回 null */
+    fun getKline(ctx: Context, code: String): List<KLineBar>? = synchronized(klineMem) {
+        klineMem[code]?.let {
+            klineMem.remove(code); klineMem[code] = it
+            return it.bars
+        }
+        readKlineFile(ctx, code)?.let { bars ->
+            klineMem[code] = KlineEntry(System.currentTimeMillis(), bars)
+            return bars
+        }
+        null
     }
 
-    fun putKline(code: String, bars: List<KLineBar>) = synchronized(klineMem) {
+    /** 写入日K：内存 LRU 置顶 + 落当日文件，应用重启后当日仍可复用 */
+    fun putKline(ctx: Context, code: String, bars: List<KLineBar>) = synchronized(klineMem) {
         if (bars.isEmpty()) return
         klineMem.remove(code)
         klineMem[code] = KlineEntry(System.currentTimeMillis(), bars)
         while (klineMem.size > KLINE_LRU) {
             val first = klineMem.keys.firstOrNull() ?: break
             klineMem.remove(first)
+        }
+        writeKlineFile(ctx, code, bars)
+    }
+
+    private fun readKlineFile(ctx: Context, code: String): List<KLineBar>? {
+        return try {
+            val f = klineFile(ctx, code)
+            if (!f.exists()) return null
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            if (root.optString("date") != todayStr()) return null
+            val arr = root.optJSONArray("bars") ?: return null
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                KLineBar(
+                    date = o.optString("date", ""),
+                    open = o.optDouble("open", 0.0),
+                    high = o.optDouble("high", 0.0),
+                    low = o.optDouble("low", 0.0),
+                    close = o.optDouble("close", 0.0),
+                    volume = o.optLong("volume", 0L)
+                )
+            }.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun writeKlineFile(ctx: Context, code: String, bars: List<KLineBar>) = try {
+        val dir = java.io.File(ctx.filesDir, KLINE_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        val arr = JSONArray()
+        bars.forEach { b ->
+            arr.put(JSONObject()
+                .put("date", b.date)
+                .put("open", b.open)
+                .put("high", b.high)
+                .put("low", b.low)
+                .put("close", b.close)
+                .put("volume", b.volume))
+        }
+        val root = JSONObject().put("date", todayStr()).put("bars", arr)
+        klineFile(ctx, code).writeText(root.toString(), Charsets.UTF_8)
+    } catch (e: Exception) {
+        // 写缓存失败不影响选股
+    }
+
+    private fun klineFile(ctx: Context, code: String): java.io.File =
+        java.io.File(java.io.File(ctx.filesDir, KLINE_DIR), "${code}.json")
+
+    /** 清空全部日K缓存（内存 + 当日文件） */
+    fun clearKline(ctx: Context) = synchronized(klineMem) {
+        klineMem.clear()
+        try {
+            java.io.File(ctx.filesDir, KLINE_DIR).listFiles()?.forEach { it.delete() }
+        } catch (e: Exception) {
+            // ignore
         }
     }
 }

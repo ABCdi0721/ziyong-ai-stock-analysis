@@ -42,11 +42,8 @@ class ReportActivity : BaseActivity() {
         riskStyle = intent.getStringExtra("risk_style") ?: ""
 
         binding.reportTitle.text = "$name（$code）"
-        val styleTag = when (riskStyle) {
-            MultiAgent.STYLE_AGGRESSIVE -> " · 激进"
-            MultiAgent.STYLE_CONSERVATIVE -> " · 保守"
-            else -> ""
-        }
+        // v2.12.99：右侧/左侧/隔夜标签，旧存档 conservative/aggressive 归一后同样正确显示
+        val styleTag = if (riskStyle.isBlank()) "" else MultiAgent.styleTag(riskStyle)
         binding.reportSub.text =
             (if (time.isBlank()) "$date · 信号：$signal" else "$date $time · 信号：$signal") + styleTag
         binding.reportScore.text = score.toString()

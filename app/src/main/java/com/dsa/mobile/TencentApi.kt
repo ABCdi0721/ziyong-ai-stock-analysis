@@ -5,6 +5,10 @@ import org.json.JSONObject
 /** 腾讯行情与K线接口（免费，无需 Key） */
 object TencentApi {
 
+    private const val HOST_QT = "qt.gtimg.cn"
+    private const val HOST_KLINE = "web.ifzq.gtimg.cn"
+    private const val HOST_ALT = "proxy.finance.qq.com"
+
     /** 股票 / ETF 代码 → 腾讯前缀；5 开头为沪市 ETF/基金，15/16/18 为深市 ETF；920 为北交所新号段 */
     fun symbol(code: String): String {
         val c = code.trim().lowercase().removePrefix("sh").removePrefix("sz").removePrefix("bj")
@@ -18,7 +22,7 @@ object TencentApi {
     /** 拉取实时行情 */
     fun fetchQuote(code: String): Quote {
         val sym = symbol(code)
-        val raw = Http.get("https://qt.gtimg.cn/q=$sym")
+        val raw = TencentGuard.call(HOST_QT) { Http.get("https://$HOST_QT/q=$sym") }
         val m = Regex("=\"([^\"]*)\"").find(raw) ?: throw RuntimeException("行情返回异常")
         return parseLine(code, m.groupValues[1])
     }
@@ -27,7 +31,7 @@ object TencentApi {
     fun fetchQuotes(codes: List<String>): Map<String, Quote> {
         if (codes.isEmpty()) return emptyMap()
         val syms = codes.map { symbol(it) }
-        val raw = Http.get("https://qt.gtimg.cn/q=${syms.joinToString(",")}")
+        val raw = TencentGuard.call(HOST_QT) { Http.get("https://$HOST_QT/q=${syms.joinToString(",")}") }
         val out = LinkedHashMap<String, Quote>()
         val regex = Regex("v_(\\w+)=\"([^\"]*)\"")
         regex.findAll(raw).forEach { m ->
@@ -72,8 +76,8 @@ object TencentApi {
      */
     fun fetchDailyKline(code: String, count: Int = 320): List<KLineBar> {
         val sym = symbol(code)
-        val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
-        val json = JSONObject(Http.get(url))
+        val url = "https://$HOST_KLINE/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
+        val json = TencentGuard.call(HOST_KLINE) { JSONObject(Http.get(url)) }
         return parseDailyKline(json, sym)
     }
 
@@ -82,8 +86,8 @@ object TencentApi {
      */
     fun fetchDailyKlineAlt(code: String, count: Int = 120): List<KLineBar> {
         val sym = symbol(code)
-        val url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
-        val json = JSONObject(Http.get(url))
+        val url = "https://$HOST_ALT/ifzqgtimg/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
+        val json = TencentGuard.call(HOST_ALT) { JSONObject(Http.get(url)) }
         return parseDailyKline(json, sym)
     }
 
@@ -92,8 +96,8 @@ object TencentApi {
      * 用于「严重异常波动」偏离值的基准指数。
      */
     fun fetchIndexDailyKline(sym: String, count: Int = 20): List<KLineBar> {
-        val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
-        val json = JSONObject(Http.get(url))
+        val url = "https://$HOST_KLINE/appstock/app/fqkline/get?param=$sym,day,,,$count,qfq"
+        val json = TencentGuard.call(HOST_KLINE) { JSONObject(Http.get(url)) }
         return parseDailyKline(json, sym)
     }
 
@@ -126,8 +130,8 @@ object TencentApi {
      */
     fun fetchMinute(code: String): List<KLineBar> {
         val sym = symbol(code)
-        val url = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=$sym"
-        val raw = Http.get(url)
+        val url = "https://$HOST_KLINE/appstock/app/minute/query?code=$sym"
+        val raw = TencentGuard.call(HOST_KLINE) { Http.get(url) }
         val json = JSONObject(raw)
         val data = json.optJSONObject("data") ?: throw RuntimeException("分时返回异常")
         val node = data.optJSONObject(sym) ?: throw RuntimeException("分时无数据")

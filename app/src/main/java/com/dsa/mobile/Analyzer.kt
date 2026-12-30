@@ -271,6 +271,11 @@ object Analyzer {
         val reasons = mutableListOf<String>()
         val risks = mutableListOf<String>()
 
+        // v2.12.82 右侧强势确认：多头趋势 + ADX 强度 + 量价资金配合，用于区分「趋势龙头/右侧强势」与「无趋势超买」
+        val bullTrend = trendStatus == "STRONG_BULL" || trendStatus == "BULL"
+        val moneyConfirmed = obvSlope > 0.1 || adosc > 0.0
+        val momentumConfirmed = bullTrend && adx14 > 18 && moneyConfirmed
+
         // 趋势 30 分
         val trendScores = mapOf(
             "STRONG_BULL" to 30, "BULL" to 26, "WEAK_BULL" to 18, "CONSOLIDATION" to 12,
@@ -284,7 +289,7 @@ object Analyzer {
         }
 
         // 乖离率 20 分
-        val strongTrend = trendStatus == "STRONG_BULL" && trendStrength >= 70
+        val strongTrend = momentumConfirmed
         val effectiveThreshold = if (strongTrend) BIAS_THRESHOLD * 1.5 else BIAS_THRESHOLD
         val bias = bias5
         when {
@@ -295,8 +300,11 @@ object Analyzer {
             }
             bias < 2 -> { score += 18; reasons.add("✅ 价格贴近MA5(${fmt1(bias)}%)，介入好时机") }
             bias < BIAS_THRESHOLD -> { score += 14; reasons.add("⚡ 价格略高于MA5(${fmt1(bias)}%)，可小仓介入") }
-            bias > effectiveThreshold -> { score += 4; risks.add("❌ 乖离率过高(${fmt1(bias)}%>${fmt1(effectiveThreshold)}%)，严禁追高！") }
-            strongTrend -> { score += 10; reasons.add("⚡ 强势趋势中乖离率偏高(${fmt1(bias)}%)，可轻仓追踪") }
+            bias > effectiveThreshold -> {
+                if (strongTrend) { score += 14; reasons.add("✅ 强势趋势沿均线上行，乖离偏高(${fmt1(bias)}%)属趋势延续，可回踩MA5/MA10跟随") }
+                else { score += 4; risks.add("❌ 乖离率过高(${fmt1(bias)}%>${fmt1(effectiveThreshold)}%)，严禁追高！") }
+            }
+            strongTrend -> { score += 12; reasons.add("⚡ 强势趋势中乖离率偏高(${fmt1(bias)}%)，可轻仓追踪") }
             else -> { score += 4; risks.add("❌ 乖离率过高(${fmt1(bias)}%>${fmt1(BIAS_THRESHOLD)}%)，严禁追高！") }
         }
 
@@ -327,10 +335,14 @@ object Analyzer {
         val rsiScores = mapOf(
             "OVERSOLD" to 10, "STRONG_BUY" to 8, "NEUTRAL" to 5, "WEAK" to 3, "OVERBOUGHT" to 0
         )
-        score += rsiScores[rsiStatus] ?: 5
+        // v2.12.82：趋势与资金配合的强势区超买，不按见顶归零；无趋势超买仍压分
+        val rsiScore = if (rsiStatus == "OVERBOUGHT" && momentumConfirmed) 5 else rsiScores[rsiStatus] ?: 5
+        score += rsiScore
         if (rsiStatus == "OVERSOLD" || rsiStatus == "STRONG_BUY") reasons.add("✅ $rsiSignal")
-        else if (rsiStatus == "OVERBOUGHT") risks.add("⚠️ $rsiSignal")
-        else reasons.add(rsiSignal)
+        else if (rsiStatus == "OVERBOUGHT") {
+            if (momentumConfirmed) reasons.add("✅ $rsiSignal；趋势与资金配合，属强势区超买，暂未见背离")
+            else risks.add("⚠️ $rsiSignal")
+        } else reasons.add(rsiSignal)
 
         // ===== v2.12.30 突破/整理加分 + 高波动扣分 =====
         var breakoutBonus = 0
@@ -345,7 +357,8 @@ object Analyzer {
         if (nr7) reasons.add("✅ NR7 窄幅日，次日留意方向选择")
         var rangePenalty = 0
         if (range4d > 15.0) {
-            rangePenalty += 6; risks.add("⚠️ 近4日振幅 ${fmt1(range4d)}%>15%，波动过大")
+            rangePenalty += if (momentumConfirmed) 3 else 6
+            risks.add("⚠️ 近4日振幅 ${fmt1(range4d)}%>15%，波动过大${if (momentumConfirmed) "（趋势资金配合，波动部分缓释）" else ""}")
         }
 
         // ===== v2.12.33 OpenBB 移植：Regime 闸门 / 量价配合 / 波动 / 突破新鲜度 / 风险调整 =====
@@ -362,7 +375,7 @@ object Analyzer {
         } else if (obvSlope < -0.1 && n >= 2 && close[latest] > close[latest - 1]) {
             openbbPenalty += 3; risks.add("⚠️ 价涨量能背离（OBV 下行）")
         }
-        if (annVol > 45.0) { openbbPenalty += 3; risks.add("⚠️ 年化波动 ${fmt1(annVol)}% 偏高，注意回撤") }
+        if (annVol > 45.0) { openbbPenalty += if (momentumConfirmed) 1 else 3; risks.add("⚠️ 年化波动 ${fmt1(annVol)}% 偏高，注意回撤") }
         if (breakoutDir == "upside" && breakoutMag > 0) {
             if (breakoutBars <= 3) { openbbBonus += 3; reasons.add("✅ 突破20日高点，幅度 ${fmt2(breakoutMag)} 元（${breakoutBars} 根K线内）") }
             else reasons.add("⚡ 已突破20日高点 ${breakoutBars} 根K线，追高需谨慎")

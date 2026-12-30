@@ -80,6 +80,21 @@ object LlmApi {
         temperature: Double = 0.7, fallbackModel: String? = null, maxTokens: Int = 2048,
         onRetry: ((String) -> Unit)? = null
     ): String {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", user))
+        return chatMessages(baseUrl, apiKey, model, messages, temperature, fallbackModel, maxTokens, onRetry)
+    }
+
+    /**
+     * 多轮对话调用：messages 为完整上下文（system + 历史 user/assistant + 最新 user）。
+     * 供 AI 对话页使用；其余单轮环节仍走 [chat]。
+     */
+    fun chatMessages(
+        baseUrl: String, apiKey: String, model: String, messages: JSONArray,
+        temperature: Double = 0.7, fallbackModel: String? = null, maxTokens: Int = 2048,
+        onRetry: ((String) -> Unit)? = null
+    ): String {
         val primary = model.split(',').map { it.trim() }.filter { it.isNotBlank() }
         val fallback = fallbackModel?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
         val all = (primary + fallback).distinct()
@@ -87,7 +102,7 @@ object LlmApi {
         var lastErr: Exception? = null
         for (m in all) {
             try {
-                return attempt(baseUrl, apiKey, m, system, user, temperature, maxTokens, onRetry)
+                return attempt(baseUrl, apiKey, m, messages, temperature, maxTokens, onRetry)
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -97,18 +112,14 @@ object LlmApi {
 
     /** 尝试单个模型名：/v1/chat/completions 404 时回退 /chat/completions */
     private fun attempt(
-        baseUrl: String, apiKey: String, model: String, system: String, user: String,
+        baseUrl: String, apiKey: String, model: String, messages: JSONArray,
         temperature: Double, maxTokens: Int, onRetry: ((String) -> Unit)?
     ): String {
         val body = JSONObject()
             .put("model", model)
             .put("temperature", temperature)
             .put("max_tokens", maxTokens)
-            .put(
-                "messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", system))
-                    .put(JSONObject().put("role", "user").put("content", user))
-            )
+            .put("messages", messages)
         var lastErr: Exception? = null
         // 优先 /v1/chat/completions，404 时回退 /chat/completions
         for (path in listOf("/v1/chat/completions", "/chat/completions")) {

@@ -1,7 +1,14 @@
 package com.dsa.mobile
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -53,9 +60,20 @@ class ScreeningActivity : BaseActivity() {
     // v2.6.1：所有策略按评分换算的信号标签（强烈买入/买入），信号筛选与列表徽标共用
     private var resultSignals: Map<String, String> = emptyMap()
 
-    // v2.12.35：选股并发数（F1）；快照缓存命中标记（C2）
-    private val screenConcurrency = 6
+    // v2.12.35：选股并发数（F1）；v2.12.97 改为设置页可配（默认16，仅做最大并发上限）；快照缓存命中标记（C2）
+    private val screenConcurrency: Int get() = Prefs.screenConcurrency(this)
     private var snapshotFromCache = false
+    // v2.12.97：5分钟内重复选股（策略不同）复用首次全市场快照截面，不重复拉全市场；日K复核仍按需
+    private var cachedSnapshot: List<ScreenStock>? = null
+    private var cachedSnapshotAt = 0L
+    private var cachedSnapshotKey = ""
+    private var cachedSnapshotLabel = ""
+    private val SNAP_REUSE_MS = 5 * 60 * 1000L
+    // 公式复核诊断：日K数据不足 / 拉取失败 / 引擎异常只数
+    private var formulaDiagFail = 0
+
+    // v2.12.84：纯硬条件型策略——截面只圈候选，日K复核不通过即剔除
+    private val hardGateStrategies = setOf("3倍放量", "布林突破·MA60多头")
 
     /** v2.12.36：异常分级提示（F2）；非分级异常回退原始 message */
     private fun failMessage(e: Throwable): String =
@@ -91,6 +109,12 @@ class ScreeningActivity : BaseActivity() {
                 this, Prefs.SCREEN_SOURCE_VALUES.getOrElse(pos) { "auto" }
             )
         }
+
+        // v2.12.90：新闻检索开关 / 成交额前500截断开关，进入页面恢复上次选择，切换即时持久化
+        binding.cbNews.isChecked = Prefs.newsEnabled(this)
+        binding.cbNews.setOnCheckedChangeListener { _, checked -> Prefs.saveNewsEnabled(this, checked) }
+        binding.cbCap500.isChecked = Prefs.screenCap500(this)
+        binding.cbCap500.setOnCheckedChangeListener { _, checked -> Prefs.saveScreenCap500(this, checked) }
 
         binding.screenRecycler.layoutManager = LinearLayoutManager(this)
 
@@ -464,7 +488,12 @@ class ScreeningActivity : BaseActivity() {
             Triple("turnover", "换手下限(%)", "换手上限(%)"),
             Triple("change", "涨跌下限(%)", "涨跌上限(%)")
         )
-        val singles = listOf("pb_max" to "PB 上限", "amount_min" to "成交额下限(亿元)")
+        val singles = listOf(
+            "pb_max" to "PB 上限",
+            "amount_min" to "成交额下限(亿元)",
+            "amount_max" to "成交额上限(亿元)",
+            "tech_weight" to "技术权重(0~1，默认0.35)"
+        )
 
         fun valueOf(s: ScreenStrategy?, key: String): Double? = when (key) {
             "price_min" -> s?.priceMin; "price_max" -> s?.priceMax
@@ -473,7 +502,10 @@ class ScreeningActivity : BaseActivity() {
             "vr_min" -> s?.vrMin; "vr_max" -> s?.vrMax
             "turnover_min" -> s?.turnoverMin; "turnover_max" -> s?.turnoverMax
             "change_min" -> s?.changeMin; "change_max" -> s?.changeMax
-            "amount_min" -> s?.amountMin
+            // 成交额在模型里以「元」存储，输入框按「亿元」显示
+            "amount_min" -> s?.amountMin?.div(1e8)
+            "amount_max" -> s?.amountMax?.div(1e8)
+            "tech_weight" -> s?.techWeight ?: 0.35
             else -> null
         }
 
@@ -507,6 +539,182 @@ class ScreeningActivity : BaseActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(12) })
 
+        // ---- v2.12.88：策略类型下拉（普通参数填写 / 代码公式），默认普通 ----
+        // v2.12.92：去掉平台默认下拉箭头背景，改由行内 ▾ 箭头跟随文字，避免可滚动弹窗内箭头错位漂浮
+        val modeSpinner = android.widget.Spinner(ctx).apply {
+            adapter = ArrayAdapter(
+                ctx, R.layout.spinner_item,
+                arrayOf("普通策略", "代码公式")
+            ).apply { setDropDownViewResource(R.layout.spinner_item_transparent) }
+            setSelection(if (saved?.mode == "formula") 1 else 0)
+            background = null
+        }
+        val modeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val modeLabel = TextView(ctx).apply { text = "策略类型"; textSize = 13f }
+        val modeChevron = TextView(ctx).apply {
+            text = "▾"
+            textSize = 13f
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(0xFF8A8A8E.toInt())
+            setPadding(dp(8), 0, dp(2), 0)
+        }
+        modeRow.addView(modeLabel)
+        modeRow.addView(modeSpinner, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        modeRow.addView(modeChevron)
+        container.addView(modeRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(12) })
+
+        // 代码公式区：仅在「代码公式」类型下显示
+        val formulaGroup = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        // 普通参数区：仅在「普通策略」类型下显示
+        val filterGroup = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+        // ---- v2.12.85：源码公式编辑器 ----
+        val sourceLabel = TextView(ctx).apply {
+            text = "指标代码（粘贴通达信选股公式，按公式选股）"
+            textSize = 11f
+        }
+        formulaGroup.addView(sourceLabel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        // ---- v2.12.91：代码专用编辑器：行号栏 + 等宽字体 + 自动换行 ----
+        val codeBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val bg = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xFF1E1E2E.toInt())
+                cornerRadius = dp(10).toFloat()
+            }
+            background = bg
+            clipToOutline = true
+        }
+        val gutter = TextView(ctx).apply {
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFF8B8BA7.toInt())
+            textSize = 12f
+            gravity = Gravity.TOP or Gravity.END
+            setPadding(dp(8), dp(10), dp(6), dp(10))
+            text = "1"
+        }
+        val sourceEt = EditText(ctx).apply {
+            setText(saved?.source ?: "")
+            hint = "请输入指标源码（支持 MA / EMA / STD / REF / CROSS / AND / OR / NOT / 四则与比较运算）"
+            setHintTextColor(0xFF6B6B88.toInt())
+            inputType = android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            gravity = Gravity.TOP or Gravity.START
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFEDEDF2.toInt())
+            setBackgroundColor(Color.TRANSPARENT)
+            minHeight = dp(150)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            // 多行自动换行：显式关闭单行与横向滚动，按编辑器宽度折行
+            isSingleLine = false
+            maxLines = Int.MAX_VALUE
+            ellipsize = null
+        }
+        fun refreshGutter() {
+            val lines = sourceEt.text.toString().split('\n').size
+            gutter.text = (1..lines).joinToString("\n")
+        }
+        fun syncGutterScroll() { gutter.scrollY = sourceEt.scrollY }
+        sourceEt.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { refreshGutter(); syncGutterScroll() }
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        })
+        sourceEt.setOnScrollChangeListener { _, _, _, _, _ -> syncGutterScroll() }
+        refreshGutter()
+        codeBox.addView(gutter, LinearLayout.LayoutParams(
+            dp(34), LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        codeBox.addView(sourceEt, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        // v2.12.92：代码框高度随源码行数自适应拉长（仅保留最小高度兜底），弹窗铺满整页以显示更多代码
+        formulaGroup.addView(codeBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        // 测试结果面板（仿通达信：当前公式 / 错误句 / 详细信息 / 错误起始位置与长度）
+        val resultPanel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val resultTitle = TextView(ctx).apply {
+            text = "测试结果"
+            textSize = 12f
+            setTextColor(0xFF33334D.toInt())
+        }
+        val resultBody = TextView(ctx).apply {
+            textSize = 11f
+            setTextIsSelectable(true)
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+        resultPanel.addView(resultTitle)
+        resultPanel.addView(resultBody)
+
+        fun renderCheck(r: FormulaEngine.CheckResult) {
+            if (r.ok) {
+                resultBody.text = "✓ 语法检查通过：未发现格式或句式错误，内置样例K线试跑无误。"
+                resultBody.setTextColor(0xFF2E7D32.toInt())
+            } else {
+                val sb = StringBuilder()
+                sb.append("当前公式：测试（条件选股公式）\n")
+                if (r.statement.isNotBlank()) sb.append("错误句：").append(r.statement).append("\n")
+                sb.append("详细信息：").append(r.detail)
+                if (r.start >= 0) sb.append("\n错误起始位置：").append(r.start).append("；长度：").append(r.length)
+                resultBody.text = sb.toString()
+                resultBody.setTextColor(0xFFC62828.toInt())
+            }
+            resultPanel.visibility = View.VISIBLE
+        }
+
+        fun clipboard() = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val toolRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val toolActions: List<Pair<String, () -> Unit>> = listOf(
+            "粘贴" to {
+                val txt = clipboard().primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                sourceEt.setText(txt)
+            },
+            "复制" to {
+                clipboard().setPrimaryClip(ClipData.newPlainText("formula", sourceEt.text.toString()))
+                Toast.makeText(ctx, "源码已复制", Toast.LENGTH_SHORT).show()
+            },
+            "清空" to {
+                sourceEt.setText("")
+                resultPanel.visibility = View.GONE
+            },
+            "全选" to { sourceEt.selectAll() },
+            "示例" to { sourceEt.setText(FormulaEngine.SAMPLE_FORMULA) },
+            "测试" to {
+                renderCheck(FormulaEngine.check(sourceEt.text.toString()))
+            }
+        )
+        toolActions.forEach { (label, act) ->
+            val btn = Button(ctx).apply {
+                text = label
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { act() }
+            }
+            toolRow.addView(btn, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginEnd = dp(6) })
+        }
+        formulaGroup.addView(toolRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+        formulaGroup.addView(resultPanel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
+
         // 三档预设按钮
         val presetRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -528,7 +736,7 @@ class ScreeningActivity : BaseActivity() {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
             ).apply { marginEnd = dp(8) })
         }
-        container.addView(presetRow, LinearLayout.LayoutParams(
+        filterGroup.addView(presetRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(12) })
 
@@ -551,7 +759,7 @@ class ScreeningActivity : BaseActivity() {
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                 ).apply { marginEnd = dp(8) })
             }
-            container.addView(row, LinearLayout.LayoutParams(
+            filterGroup.addView(row, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) })
         }
@@ -561,40 +769,143 @@ class ScreeningActivity : BaseActivity() {
             val lab = TextView(ctx).apply { text = label; textSize = 11f }
             val et = numberEt(valueOf(saved, key))
             views[key] = et
-            container.addView(lab)
-            container.addView(et, LinearLayout.LayoutParams(
+            filterGroup.addView(lab)
+            filterGroup.addView(et, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) })
         }
 
-        fun readStrategy(): ScreenStrategy {
+        // ---- v2.12.100：排除板块（多选，不勾选表示不排除） ----
+        val boardLabels = listOf(
+            "MAIN" to "主板",
+            "CHINEXT" to "创业板",
+            "STAR" to "科创板",
+            "BSE" to "北交所"
+        )
+        val boardChecks = HashMap<String, android.widget.CheckBox>()
+        val boardRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        boardLabels.forEach { (key, label) ->
+            val cb = android.widget.CheckBox(ctx).apply {
+                text = label
+                textSize = 11f
+                isChecked = saved?.excludeBoards?.contains(key) == true
+            }
+            boardChecks[key] = cb
+            boardRow.addView(cb, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        filterGroup.addView(TextView(ctx).apply {
+            text = "排除板块（勾选＝剔除该板块）"
+            textSize = 11f
+        })
+        filterGroup.addView(boardRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
+
+        // ---- v2.12.100：筛选口径下拉（决定是否走快照日K复核） ----
+        val pipelineKeys = listOf("cross", "snap", "mix")
+        val pipelineSpinner = android.widget.Spinner(ctx).apply {
+            adapter = ArrayAdapter(
+                ctx, R.layout.spinner_item,
+                arrayOf(
+                    "截面筛选（最快）",
+                    "快照买入过滤（同今日买入）",
+                    "因子+快照加权（折中）"
+                )
+            ).apply { setDropDownViewResource(R.layout.spinner_item_transparent) }
+            setSelection(pipelineKeys.indexOf(saved?.pipeline ?: "cross").takeIf { it >= 0 } ?: 0)
+            background = null
+        }
+        val pipelineRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        pipelineRow.addView(TextView(ctx).apply { text = "筛选口径"; textSize = 13f })
+        pipelineRow.addView(pipelineSpinner, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        pipelineRow.addView(TextView(ctx).apply {
+            text = "▾"
+            textSize = 13f
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(0xFF8A8A8E.toInt())
+            setPadding(dp(8), 0, dp(2), 0)
+        })
+        filterGroup.addView(pipelineRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+        filterGroup.addView(TextView(ctx).apply {
+            text = "截面筛选：因子分直接取前 60；快照买入过滤：Top100 拉日K，只留买入/强烈买入并按快照分排序；因子+快照加权：Top100 拉日K 按两项加权排序（权重取设置内「短线因子权重」）"
+            textSize = 10f
+            setTextColor(0xFF77777C.toInt())
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(12) })
+
+        // 把两组表单挂到容器，并按当前类型显隐
+        container.addView(formulaGroup)
+        container.addView(filterGroup)
+        fun applyMode(isFormula: Boolean) {
+            formulaGroup.visibility = if (isFormula) View.VISIBLE else View.GONE
+            filterGroup.visibility = if (isFormula) View.GONE else View.VISIBLE
+        }
+        applyMode(saved?.mode == "formula")
+        modeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                applyMode(position == 1)
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+
+        fun readStrategy(): ScreenStrategy? {
             fun d(k: String): Double? = views[k]?.text?.toString()?.trim()?.toDoubleOrNull()
+            val isFormula = modeSpinner.selectedItemPosition == 1
+            var src: String? = null
+            if (isFormula) {
+                src = sourceEt.text.toString().trim().ifBlank { null }
+                if (src == null) {
+                    renderCheck(FormulaEngine.CheckResult(
+                        ok = false, detail = "代码公式为空，请粘贴通达信选股公式，或切换为普通策略", start = 0, length = 0
+                    ))
+                    return null
+                }
+                val r = FormulaEngine.check(src)
+                if (!r.ok) {
+                    renderCheck(r)
+                    return null
+                }
+            }
             var name = nameEt.text.toString().trim()
             if (name.isBlank()) name = "自定义策略 ${customStrategyList.size + 1}"
+            // v2.12.100：技术权重可手填，留空沿用 0.35；范围收敛到 0~1
+            val tw = (d("tech_weight") ?: 0.35).coerceIn(0.0, 1.0)
+            val boards = boardChecks.filterValues { it.isChecked }.keys.toSet()
             return ScreenStrategy(
                 name = name,
-                techWeight = 0.35,
+                techWeight = tw,
                 priceMin = d("price_min"), priceMax = d("price_max"),
                 mvMin = d("mv_min"), mvMax = d("mv_max"),
                 peMax = d("pe_max"), peMin = d("pe_min"), pbMax = d("pb_max"),
                 vrMin = d("vr_min"), vrMax = d("vr_max"),
                 turnoverMin = d("turnover_min"), turnoverMax = d("turnover_max"),
                 changeMin = d("change_min"), changeMax = d("change_max"),
-                amountMin = d("amount_min")?.let { it * 1e8 }
+                amountMin = d("amount_min")?.let { it * 1e8 },
+                amountMax = d("amount_max")?.let { it * 1e8 },
+                excludeBoards = boards,
+                source = src,
+                mode = if (isFormula) "formula" else "normal",
+                pipeline = if (isFormula) "cross" else
+                    (pipelineKeys.getOrNull(pipelineSpinner.selectedItemPosition) ?: "cross")
             )
         }
 
         val dialog = AlertDialog.Builder(ctx)
             .setTitle("自定义策略")
-            .setMessage("留空表示不限制；三档按钮可一键填充参考参数。")
+            .setMessage("先选择策略类型：普通策略按下方参数筛选；代码公式粘贴通达信选股源码。普通参数留空表示不限制。")
             .setView(scroll)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存并运行") { _, _ ->
-                val strategy = readStrategy()
-                Prefs.upsertCustomStrategy(ctx, strategy)
-                rebuildStrategySpinner(strategy.name)
-                Toast.makeText(ctx, "策略「${strategy.name}」已保存", Toast.LENGTH_SHORT).show()
-                onSaved(strategy)
+                // 点击逻辑由 dialog.show() 后的按钮覆盖处理：校验失败时保持弹窗不关闭
             }
             .create()
 
@@ -608,7 +919,10 @@ class ScreeningActivity : BaseActivity() {
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                val strategy = readStrategy()
+                val strategy = readStrategy() ?: run {
+                    Toast.makeText(ctx, "代码校验未通过，请修正后再保存", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 Prefs.upsertCustomStrategy(ctx, strategy)
                 rebuildStrategySpinner(strategy.name)
                 Toast.makeText(ctx, "策略「${strategy.name}」已保存", Toast.LENGTH_SHORT).show()
@@ -621,6 +935,8 @@ class ScreeningActivity : BaseActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 views.values.forEach { it.setText("") }
+                boardChecks.values.forEach { it.isChecked = false }
+                pipelineSpinner.setSelection(0)
             }
         }
         actionRow.addView(saveBtn, LinearLayout.LayoutParams(
@@ -632,10 +948,23 @@ class ScreeningActivity : BaseActivity() {
         container.addView(actionRow)
 
         dialog.show()
-        // 弹窗高度上限约 80% 屏高，超出部分在 ScrollView 内滚动，避免底部被截断
+        // 覆盖「保存并运行」：公式校验失败时不关闭弹窗，留在编辑器内修正
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val strategy = readStrategy() ?: run {
+                Toast.makeText(ctx, "代码校验未通过，请修正后再保存", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            Prefs.upsertCustomStrategy(ctx, strategy)
+            rebuildStrategySpinner(strategy.name)
+            Toast.makeText(ctx, "策略「${strategy.name}」已保存", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+            onSaved(strategy)
+        }
+        // v2.12.92：弹窗铺满整页（不再限高 80%），超长内容在内部 ScrollView 滚动，代码框随内容拉长
         dialog.window?.let { w ->
             val lp = w.attributes
-            lp.height = (resources.displayMetrics.heightPixels * 0.8).toInt()
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
             w.attributes = lp
         }
     }
@@ -683,10 +1012,14 @@ class ScreeningActivity : BaseActivity() {
             // 短线二次复核已回退至 v2.12.22 口径：仅按快照买入信号保留，不再叠加额外否决
             val shortScreenNames = setOf(
                 "短线·今日买入", "短线·强势突破", "短线·周内涨停前瞻", "3倍放量",
+                "布林突破·MA60多头",
                 "#1 均线多头强势", "#2 回调低振幅买入", "#4 指标共振选股",
                 "#5 双均线动量", "#7 唐奇安窄幅突破"
             )
-            if (strategy.name in shortScreenNames) {
+            // v2.12.100：自定义策略若选了「快照买入过滤 / 因子+快照加权」口径，同样走日K复核流程
+            if (strategy.mode == "formula" || strategy.name in shortScreenNames ||
+                strategy.pipeline == "snap" || strategy.pipeline == "mix"
+            ) {
                 runShortScreening(strategy)
                 return@Thread
             }
@@ -827,45 +1160,74 @@ class ScreeningActivity : BaseActivity() {
             }
         }
         var all: List<ScreenStock>
-        try {
-            all = when (chosen) {
-                "eastmoney" -> fetchEastmoney()
-                "tushare" -> fetchTushare()
-                "tickflow" -> fetchTickflow(strategy)
-                "tencent" -> {
-                    val (list, label) = fetchTencentWithFallback(strategy)
-                    source = label
-                    list
+        // v2.12.97：5分钟内再次选股（哪怕换策略）复用首次全市场快照截面，不重复拉全市场；
+        // 截面价格/量比/市值等为同一批快照，换策略只重做筛选与排名；日K复核仍按候选按需拉取。
+        val reuse = cachedSnapshot != null &&
+            System.currentTimeMillis() - cachedSnapshotAt < SNAP_REUSE_MS &&
+            cachedSnapshotKey == chosen
+        if (reuse) {
+            all = cachedSnapshot!!
+            source = cachedSnapshotLabel
+        } else {
+            try {
+                all = when (chosen) {
+                    "eastmoney" -> fetchEastmoney()
+                    "tushare" -> fetchTushare()
+                    "tickflow" -> fetchTickflow(strategy)
+                    "tencent" -> {
+                        val (list, label) = fetchTencentWithFallback(strategy)
+                        source = label
+                        list
+                    }
+                    else -> {
+                        // v2.6.0 自动：所有源按序尝试，腾讯优先
+                        val (list, label) = fetchAuto(strategy)
+                        source = label
+                        list
+                    }
                 }
-                else -> {
-                    // v2.6.0 自动：所有源按序尝试，腾讯优先
-                    val (list, label) = fetchAuto(strategy)
-                    source = label
-                    list
+            } catch (e: Exception) {
+                AppLog.record(this, source, "选股失败", failMessage(e))
+                runOnUiThread {
+                    val msg = failMessage(e)
+                    binding.screenStatus.text = "获取失败：$msg"
+                    Toast.makeText(this, "获取失败：$msg", Toast.LENGTH_LONG).show()
+                    running = false
+                    binding.btnRunScreen.isEnabled = true
                 }
+                return
             }
-        } catch (e: Exception) {
-            AppLog.record(this, source, "选股失败", failMessage(e))
-            runOnUiThread {
-                val msg = failMessage(e)
-                binding.screenStatus.text = "获取失败：$msg"
-                Toast.makeText(this, "获取失败：$msg", Toast.LENGTH_LONG).show()
-                running = false
-                binding.btnRunScreen.isEnabled = true
-            }
-            return
+
+            all = enrichWithZhitu(all)
+            cachedSnapshot = all
+            cachedSnapshotAt = System.currentTimeMillis()
+            cachedSnapshotKey = chosen
+            cachedSnapshotLabel = source
         }
 
-        all = enrichWithZhitu(all)
-
         // 预筛 + 多因子评分 → 候选（并发拉日K）。
-        // 「3倍放量」是纯硬条件型策略，不按因子分排序截断；候选仅按成交额降序取前 500 控制复核容量（非条件门槛），
-        // 复核仍以 40 日量比 ≥3 为准。其余短线策略保持因子分 Top100。
+        // 纯硬条件型策略（3倍放量 / 布林突破·MA60多头）不按因子分排序截断；候选按成交额降序取池上限，
+        // 控制复核容量（非条件门槛），复核以各自日K硬条件为准。其余短线策略保持因子分 Top100。
         val filtered = Screening.applyFilters(all, strategy)
         val scoredAll = Screening.score(filtered, strategy, Prefs.riskWeight(this).toDouble(), Prefs.costWeight(this).toDouble())
-        val preCand = if (strategy.name == "3倍放量") {
-            val byCode = scoredAll.associateBy { it.first.code }
-            filtered.sortedByDescending { it.amount }.take(500).mapNotNull { byCode[it.code] }
+        val isFormula = strategy.mode == "formula"
+        // v2.12.95：取消按成交额前200/500硬截断——公式/硬条件策略对预筛全量并发拉日K复核，
+        // 避免成交额靠后的公式命中股被提前砍掉；请求量由并发提升 + 日K本地持久化缓存 + 截面预过滤共同摊薄。
+        val factorByCode = scoredAll.associate { it.first.code to it.second }
+        // v2.12.97 恢复「成交额截断前500」可选项：勾选=公式/硬条件候选按成交额降序取前500再拉日K；
+        // 不勾选（默认）=不截断，预筛全量并发复核。其余短线策略维持因子分 Top100。
+        val cap500 = Prefs.screenCap500(this)
+        val base = if (cap500) filtered.sortedByDescending { it.amount }.take(500) else filtered
+        // v2.12.95（B 截面预过滤）：拉日K前先剔除截面可判的无效/不满足股——
+        // 1) 价格<=0 一律剔除（停牌/无成交不可在此判：腾讯免费快照不带 volume，volume=0 属缺失而非停牌，不能据此删）；
+        // 2) 公式模式仅对 AND 链上「C/CLOSE 直接比较常数」的可证伪条款做截面判定，其余条款放行不臆删。
+        val preCand = if (isFormula || strategy.name in hardGateStrategies) {
+            base.mapNotNull { st ->
+                val factor = factorByCode[st.code] ?: return@mapNotNull null
+                if (st.price <= 0.0) return@mapNotNull null
+                if (isFormula && !FormulaEngine.crossSectionKeep(st.price, strategy.source ?: "")) return@mapNotNull null
+                Triple(st, factor, emptyMap())
+            }
         } else scoredAll.take(100)
         if (preCand.isEmpty()) {
             runOnUiThread {
@@ -878,26 +1240,36 @@ class ScreeningActivity : BaseActivity() {
         val shortFactorW = Prefs.shortFactorWeight(this).toDouble()
         val executor = java.util.concurrent.Executors.newFixedThreadPool(screenConcurrency)
         var failCount = 0
+        formulaDiagFail = 0
         try {
             val futures = preCand.map { (st, factor, _) ->
                 executor.submit<Triple<ScreenStock, Double, SignalEval?>> {
-                    if (strategy.name == "3倍放量") Triple(st, factor, analyzeVolumeBreakout(st))
-                    else Triple(st, factor, analyzeShortSignal(st))
+                    val eval = when {
+                        strategy.mode == "formula" -> analyzeFormulaStrategy(st, strategy.source!!)
+                        strategy.name == "3倍放量" -> analyzeVolumeBreakout(st)
+                        strategy.name == "布林突破·MA60多头" -> analyzeBollMa60Breakout(st)
+                        else -> analyzeShortSignal(st)
+                    }
+                    Triple(st, factor, eval)
                 }
             }
             val shortList = mutableListOf<Triple<ScreenStock, Double, Map<String, Double>>>()
             futures.forEachIndexed { i, f ->
                 try {
                     val (st, factor, eval) = f.get()
-                    if (strategy.name == "3倍放量") {
-                        // 放量硬门槛：40 日量比 ≥3、非跌停、非一字板；未通过剔除。
-                        // 通过后按 因子分×权重 + 快照综合分×权重 计综合评分，右侧展示综合分并按其降序；量比写入分项备查。
+                    // v2.12.100：自定义策略选「快照买入过滤」口径时与「短线·今日买入」同语义
+                    val wantSnap = strategy.name == "短线·今日买入" ||
+                        (!isFormula && strategy.pipeline == "snap")
+                    if (isFormula || strategy.name in hardGateStrategies) {
+                        // 硬门槛：日K复核条件不通过即剔除；通过后按 因子分×权重 + 快照综合分×权重 计综合评分，
+                        // 右侧展示综合分并按其降序；3倍放量的 40 日量比写入分项备查。
                         if (eval != null) {
                             val finalScore = shortFactorW * factor + (1 - shortFactorW) * eval.score
-                            val parts = preCand[i].third.toMutableMap().apply { put("volRatio", eval.ratio) }
+                            val parts = preCand[i].third.toMutableMap()
+                            if (strategy.name == "3倍放量") parts["volRatio"] = eval.ratio
                             shortList.add(Triple(st, finalScore, parts))
                         }
-                    } else if (strategy.name == "短线·今日买入") {
+                    } else if (wantSnap) {
                         // 纯快照语义：仅保留买入/强烈买入信号
                         if (eval != null && eval.buy) shortList.add(Triple(st, eval.score, preCand[i].third))
                     } else {
@@ -936,16 +1308,22 @@ class ScreeningActivity : BaseActivity() {
             )
 
             val failHint = if (failCount > 0) "，分析失败 $failCount 只" else ""
-            val resultLabel = when (strategy.name) {
-                "短线·今日买入" -> "快照信号买入"
-                "3倍放量" -> "放量入选"
+            val formulaHint = if (strategy.mode == "formula" && formulaDiagFail > 0) "，日K不足/失败 $formulaDiagFail 只" else ""
+            AppLog.record(this, "公式", "汇总", "候选 ${preCand.size}，通过 ${scored.size}，日K不足/失败 $formulaDiagFail")
+            val resultLabel = when {
+                strategy.mode == "formula" -> "公式入选"
+                strategy.name == "短线·今日买入" -> "快照信号买入"
+                strategy.name == "3倍放量" -> "放量入选"
+                strategy.name == "布林突破·MA60多头" -> "布林突破入选"
+                strategy.pipeline == "snap" -> "快照信号买入"
+                strategy.pipeline == "mix" -> "加权入选"
                 else -> "入围"
             }
             runOnUiThread {
                 binding.btnRunScreen.isEnabled = true
                 running = false
                 binding.screenStatus.text =
-                    "全市场 ${all.size} 只（$source）→ 预筛 ${filtered.size} 只 → $resultLabel ${scored.size} 只$failHint"
+                    "全市场 ${all.size} 只（$source）→ 预筛 ${filtered.size} 只 → 快照复核 ${preCand.size} 只 → $resultLabel ${scored.size} 只$failHint$formulaHint"
                 resultItems = scored
                 resultNews = emptyMap()
                 resultSignals = signalMap
@@ -1354,17 +1732,21 @@ class ScreeningActivity : BaseActivity() {
 
     /** v2.6.3：快照日K回退链：腾讯主域 → 腾讯备用域 → 新浪（东财接口在部分网络不可达已剔除）；v2.12.35 会话内内存缓存 */
     private fun fetchSnapshotKline(code: String): List<KLineBar> {
-        SnapshotCache.getKline(code)?.let { return it }
+        SnapshotCache.getKline(this, code)?.let { return it }
         val bars = try {
             TencentApi.fetchDailyKline(code, 120)
         } catch (e: Exception) {
             try {
                 TencentApi.fetchDailyKlineAlt(code, 120)
             } catch (e2: Exception) {
-                SinaApi.fetchDailyKline(code, 120)
+                try {
+                    EastmoneyApi.fetchDailyKline(code, 120)
+                } catch (e3: Exception) {
+                    SinaApi.fetchDailyKline(code, 120)
+                }
             }
         }
-        SnapshotCache.putKline(code, bars)
+        SnapshotCache.putKline(this, code, bars)
         return bars
     }
 
@@ -1416,6 +1798,45 @@ class ScreeningActivity : BaseActivity() {
             val r = Analyzer.analyze(bars, st.code)
             SignalEval(r.signalScore.toDouble(), true, true, volRatio40)
         } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * v2.12.84 「布林突破·MA60多头」日K复核：按 [BollMa60Rule] 复刻通达信公式硬条件。
+     * 返回 null 表示未通过 / 数据不足 / 拉取失败（剔除，不兜底放行）；通过时 score 取快照综合分参与排序。
+     */
+    private fun analyzeBollMa60Breakout(st: ScreenStock): SignalEval? {
+        return try {
+            val bars = fetchSnapshotKline(st.code)
+            val verdict = BollMa60Rule.evaluate(bars) ?: return null
+            if (!verdict.passed) return null
+            val r = Analyzer.analyze(bars, st.code)
+            SignalEval(r.signalScore.toDouble(), true, true)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * v2.12.85 源码公式日K复核：用 [FormulaEngine] 执行用户粘贴的通达信选股公式。
+     * 返回 null 表示未通过 / 数据不足 / 运行失败（剔除，不兜底放行）；通过时 score 取快照综合分参与排序。
+     */
+    private fun analyzeFormulaStrategy(st: ScreenStock, source: String): SignalEval? {
+        return try {
+            val bars = fetchSnapshotKline(st.code)
+            if (bars.size < 2) {
+                formulaDiagFail++
+                AppLog.record(this, "公式", "数据不足", "${st.code} bars=${bars.size}")
+                return null
+            }
+            val passed = FormulaEngine.evaluate(bars, source)
+            if (passed != true) return null
+            val r = Analyzer.analyze(bars, st.code)
+            SignalEval(r.signalScore.toDouble(), true, true)
+        } catch (e: Exception) {
+            formulaDiagFail++
+            AppLog.record(this, "公式", "异常", "${st.code} ${e.message ?: "未知"}")
             null
         }
     }

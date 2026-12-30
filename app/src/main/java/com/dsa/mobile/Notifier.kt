@@ -11,9 +11,9 @@ import androidx.core.app.NotificationCompat
 /**
  * AI 分析后台通知（v2.6.0）：
  * 点击 AI 分析类按钮后，先在通知栏显示"运行中"（常驻、进度样式，挂在后台等待）；
- * 结果产出后推送"完成"通知，点击一键跳转结果页（ReportActivity / 回测页）。
+ * 结果产出后推送"完成"通知，点击一键跳转结果页（ReportActivity）。
  *
- * tag 区分同一股票的不同分析类型：ai（AI 报告）/ news（新闻分析）/ multi（多智能体）/ backtest（回测）。
+ * tag 区分同一股票的不同分析类型：ai（AI 报告）/ news（新闻分析）/ multi（多智能体）。
  * 通知 id 与 PendingIntent requestCode 由 code+tag 派生，同一类型重复分析会覆盖旧通知。
  */
 object Notifier {
@@ -29,7 +29,7 @@ object Notifier {
             val ch = NotificationChannel(
                 CHANNEL_ID, "AI 分析通知", NotificationManager.IMPORTANCE_DEFAULT
             )
-            ch.description = "多智能体 / AI 报告 / 新闻分析 / A股回测 的运行与完成通知"
+            ch.description = "多智能体 / AI 报告 / 新闻分析 的运行与完成通知"
             nm.createNotificationChannel(ch)
         }
     }
@@ -55,7 +55,7 @@ object Notifier {
         nm.notify(idOf(code, tag), n)
     }
 
-    /** 完成通知：点击一键跳转 resultTarget（ReportActivity 或回测页） */
+    /** 完成通知：点击一键跳转 resultTarget（ReportActivity） */
     fun showDone(
         ctx: Context,
         code: String,

@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="true"
@@ -29,7 +30,7 @@
         <activity android:name=".HistoryActivity" />
         <activity android:name=".FavoriteActivity" />
         <activity android:name=".MultiAgentActivity" />
-        <activity android:name=".BacktestActivity" />
+        <activity android:name=".ChatActivity" />
         <activity android:name=".SettingsActivity" />
         <activity android:name=".ThemeActivity" />
         <activity android:name=".CropActivity" />

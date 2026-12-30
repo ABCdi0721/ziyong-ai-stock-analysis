@@ -1,8 +1,10 @@
 package com.dsa.mobile
 
 import android.content.Context
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -269,10 +271,25 @@ object Prefs {
     }
     fun isLean(ctx: Context): Boolean = tokenMode(ctx) == "lean"
 
-    /** 多智能体分析风格：conservative=保守（顺势稳健，现状口径）；aggressive=激进（左侧抄底） */
-    fun maRiskStyle(ctx: Context): String = sp(ctx).getString("ma_risk_style", "conservative") ?: "conservative"
+    /**
+     * 多智能体分析方式：auto=自动分析（按行情判定左侧/右侧，默认）；left=左侧交易；right=右侧交易；overnight=隔夜套利。
+     * v2.12.102 起「右侧交易 / 左侧交易」两个入口合并为「自动分析」：首次读取旧存档的
+     * right/left/conservative/aggressive 时一次性迁移为 auto（隔夜套利不受影响）。
+     * v2.12.99 前的存档还会是 conservative / aggressive，读取方统一走 MultiAgent.normalizeStyle 归一。
+     */
+    fun maRiskStyle(ctx: Context): String {
+        val sp = sp(ctx)
+        val raw = sp.getString("ma_risk_style", "auto") ?: "auto"
+        if (!sp.getBoolean("style_auto_migrated", false)) {
+            val keep = if (raw.trim().lowercase() == "overnight") "overnight" else "auto"
+            sp.edit().putString("ma_risk_style", keep).putBoolean("style_auto_migrated", true).apply()
+            return keep
+        }
+        return raw
+    }
+
     fun saveMaRiskStyle(ctx: Context, v: String) {
-        sp(ctx).edit().putString("ma_risk_style", v).apply()
+        sp(ctx).edit().putString("ma_risk_style", v).putBoolean("style_auto_migrated", true).apply()
     }
     /** 选股数据源：auto / eastmoney / tushare / tickflow / tencent / miaoxiang / futu */
     fun screenSource(ctx: Context): String = sp(ctx).getString("screen_source", "auto") ?: "auto"
@@ -289,6 +306,25 @@ object Prefs {
     /** 选股页快捷下拉直接写回数据源（与设置页同一键 screen_source） */
     fun saveScreenSource(ctx: Context, source: String) {
         sp(ctx).edit().putString("screen_source", source).apply()
+    }
+
+    /** v2.12.90 新闻检索开关：勾选=分析报告检索个股新闻；不勾选=跳过新闻检索（默认开启） */
+    fun newsEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("news_enabled", true)
+    fun saveNewsEnabled(ctx: Context, enabled: Boolean) {
+        sp(ctx).edit().putBoolean("news_enabled", enabled).apply()
+    }
+
+    /** v2.12.90 成交额前500截断开关：勾选=候选按成交额只取前500；不勾选=预筛后全市场逐只复核（默认不截断，对齐通达信全市场扫描） */
+    fun screenCap500(ctx: Context): Boolean = sp(ctx).getBoolean("screen_cap500", false)
+    fun saveScreenCap500(ctx: Context, enabled: Boolean) {
+        sp(ctx).edit().putBoolean("screen_cap500", enabled).apply()
+    }
+
+    /** v2.12.97 选股并发数（仅做最大并发上限，默认16，范围1~64） */
+    fun screenConcurrency(ctx: Context): Int =
+        sp(ctx).getInt("screen_concurrency", 16).coerceIn(1, 64)
+    fun saveScreenConcurrency(ctx: Context, value: Int) {
+        sp(ctx).edit().putInt("screen_concurrency", value.coerceIn(1, 64)).apply()
     }
     /** v2.6.2 上次使用的选股策略下标（进入选股页恢复，保证策略不变） */
     fun screenStrategyIdx(ctx: Context): Int = sp(ctx).getInt("screen_strategy_idx", 0)
@@ -558,6 +594,12 @@ object Prefs {
         sp(ctx).edit().putBoolean("mascot_global", on).apply()
     }
 
+    // ---- v2.12.83 多智能体分析完成震动提醒（默认开，可在主题外观页关闭） ----
+    fun notifyVibrate(ctx: Context): Boolean = sp(ctx).getBoolean("notify_vibrate", true)
+    fun saveNotifyVibrate(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("notify_vibrate", on).apply()
+    }
+
     /** 宠物缩放比例（0.6 ~ 1.8，默认 1.0），捏合缩放后持久化 */
     fun mascotScale(ctx: Context): Float =
         sp(ctx).getFloat("mascot_scale", 1f).coerceIn(0.6f, 1.8f)
@@ -654,10 +696,29 @@ object Prefs {
         .put("turnover_min", s.turnoverMin).put("turnover_max", s.turnoverMax)
         .put("change_min", s.changeMin).put("change_max", s.changeMax)
         .put("amount_min", s.amountMin)
+        // v2.12.100：成交额上限 / 排除板块 / 筛选口径 一并入库，随备份恢复一起迁移
+        .put("amount_max", s.amountMax)
+        .put("exclude_boards", JSONArray(s.excludeBoards.toList()))
+        .put("pipeline", s.pipeline)
+        .put("source", s.source ?: JSONObject.NULL)
+        .put("mode", s.mode)
 
     private fun strategyFromJson(o: JSONObject): ScreenStrategy {
         fun opt(name: String): Double? =
             if (o.has(name) && !o.isNull(name)) o.optDouble(name) else null
+        val source = if (o.has("source") && !o.isNull("source")) o.optString("source") else null
+        // 旧档无 mode：有公式源码即按公式策略，否则普通策略
+        val mode = when {
+            o.has("mode") && !o.isNull("mode") -> o.optString("mode")
+            source != null -> "formula"
+            else -> "normal"
+        }
+        // 旧档无 pipeline：按"截面筛选"处理，行为与旧版一致
+        val pipeline = if (o.has("pipeline") && !o.isNull("pipeline")) o.optString("pipeline") else "cross"
+        val boards = mutableSetOf<String>()
+        o.optJSONArray("exclude_boards")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i, "").takeIf { it.isNotBlank() }?.let { boards.add(it) }
+        }
         return ScreenStrategy(
             name = o.optString("name", "自定义策略"),
             techWeight = if (o.has("tech_weight")) o.optDouble("tech_weight", 0.35) else 0.35,
@@ -667,7 +728,12 @@ object Prefs {
             vrMin = opt("vr_min"), vrMax = opt("vr_max"),
             turnoverMin = opt("turnover_min"), turnoverMax = opt("turnover_max"),
             changeMin = opt("change_min"), changeMax = opt("change_max"),
-            amountMin = opt("amount_min")
+            amountMin = opt("amount_min"),
+            amountMax = opt("amount_max"),
+            excludeBoards = boards,
+            source = source,
+            mode = mode,
+            pipeline = pipeline
         )
     }
 
@@ -678,7 +744,9 @@ object Prefs {
             return try {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).map { strategyFromJson(arr.optJSONObject(it) ?: JSONObject()) }
-            } catch (e: Exception) { emptyList() }
+            } catch (e: Exception) {
+                emptyList()
+            }
         }
         // 迁移旧单套
         legacyCustomStrategy(ctx)?.let { return listOf(it) }
@@ -1051,8 +1119,11 @@ object Prefs {
             .apply()
     }
 
-    /** 不纳入备份的内部键（一次性迁移标志等） */
+    /** 不纳入备份的内部键（一次性迁移标志等）；覆盖式恢复时这些键也始终保留 */
     private fun backupExcluded(key: String): Boolean = key == "theme_migrated_24"
+
+    /** 恢复结果：写入项数与覆盖模式下清理掉的本机多余键数 */
+    data class RestoreResult(val restored: Int, val removed: Int)
 
     /**
      * 导出全部可备份设置为 JSON：数据源 API、新闻检索 API、AI 模型配置、主题与基础设置，
@@ -1084,20 +1155,44 @@ object Prefs {
         if (!data.has("watchlist")) data.put("watchlist", sp(ctx).getString("watchlist", "[]"))
         if (!data.has("watch_join_ts")) data.put("watch_join_ts", sp(ctx).getString("watch_join_ts", ""))
         if (!data.has("history")) data.put("history", sp(ctx).getString("history", "[]"))
-        // v2.12.48：自定义选股策略多套配置显式纳入备份
+        // v2.12.48：自定义选股策略多套配置显式纳入备份（其中含代码公式源码 source 字段）
         if (!data.has("custom_strategies")) data.put("custom_strategies", sp(ctx).getString("custom_strategies", "[]"))
+        // 旧版单套自定义策略（含公式源码）一并兜底导出，避免升级后公式丢失
+        if (!data.has("custom_strategy")) data.put("custom_strategy", sp(ctx).getString("custom_strategy", ""))
         root.put("data", data)
+
+        // v2.12.101：备份不再内嵌自定义背景图（体积大且属可重选的素材），
+        // 背景图相关设置键（theme_bg_image / 透明度 / 模糊）仍随全量设置导出，
+        // 换机后重新选择一张图片即可。旧备份里的 files 段仍兼容还原。
         return root
     }
 
     /**
-     * 从备份 JSON 还原设置；缺失的键保持现状，类型不匹配时容错跳过。
-     * 返回还原成功的键数量。
+     * 从备份 JSON 还原设置；类型不匹配时容错跳过。
+     *
+     * @param overwrite true＝覆盖式恢复：先删除本机存在但备份里没有的键（内部键除外），
+     *                  结果与备份设备完全一致；false＝合并式恢复：只写入备份里的键，
+     *                  本机多出的数据（例如备份里没有的持仓）原样保留。
+     * @return 写入项数与覆盖模式下清理掉的键数。
      */
-    fun restoreBackup(ctx: Context, root: JSONObject): Int {
-        val data = root.optJSONObject("data") ?: return 0
+    fun restoreBackup(ctx: Context, root: JSONObject, overwrite: Boolean = false): RestoreResult {
+        val data = root.optJSONObject("data") ?: return RestoreResult(0, 0)
         val editor = sp(ctx).edit()
         var count = 0
+        var removed = 0
+        if (overwrite) {
+            val backupKeys = HashSet<String>()
+            val bk = data.keys()
+            while (bk.hasNext()) backupKeys.add(bk.next())
+            // 只删除「本机有、备份无」的键，内部迁移标志始终保留
+            sp(ctx).all.keys.forEach { key ->
+                if (backupExcluded(key)) return@forEach
+                if (!backupKeys.contains(key)) {
+                    editor.remove(key)
+                    removed++
+                }
+            }
+        }
         val keys = data.keys()
         while (keys.hasNext()) {
             val key = keys.next()
@@ -1118,6 +1213,17 @@ object Prefs {
             count++
         }
         editor.apply()
-        return count
+        // 兼容旧备份（v2.12.87~v2.12.100 导出的文件内含背景图）；新备份不再带 files 段
+        root.optJSONObject("files")?.let { files ->
+            val it = files.keys()
+            while (it.hasNext()) {
+                val name = it.next()
+                val b64 = files.optString(name, "")
+                if (b64.isBlank()) continue
+                val safeName = File(ctx.filesDir, name).name
+                File(ctx.filesDir, safeName).writeBytes(Base64.decode(b64, Base64.NO_WRAP))
+            }
+        }
+        return RestoreResult(count, removed)
     }
 }

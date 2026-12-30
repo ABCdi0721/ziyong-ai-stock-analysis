@@ -316,7 +316,7 @@ object MarketApi {
     private fun fetchIndexQuotes(): Map<String, QuotePoint> {
         val syms = listOf("sh000001" to "上证指数", "sz399001" to "深证成指", "sh000300" to "沪深300")
         val raw = try {
-            Http.get("https://qt.gtimg.cn/q=${syms.joinToString(",") { it.first }}")
+            TencentGuard.call("qt.gtimg.cn") { Http.get("https://qt.gtimg.cn/q=${syms.joinToString(",") { it.first }}") }
         } catch (e: Exception) {
             return emptyMap()
         }
@@ -366,7 +366,7 @@ object MarketApi {
     /** 批量拉取横滑指数行情（腾讯 qt 接口）；解析不到的指数跳过 */
     private fun fetchAllIndices(): List<IndexQuote> {
         val raw = try {
-            Http.get("https://qt.gtimg.cn/q=${INDEX_SYMS.joinToString(",") { it.first }}")
+            TencentGuard.call("qt.gtimg.cn") { Http.get("https://qt.gtimg.cn/q=${INDEX_SYMS.joinToString(",") { it.first }}") }
         } catch (e: Exception) {
             return emptyList()
         }
@@ -440,7 +440,7 @@ object MarketApi {
         // ② 腾讯 fqkline
         try {
             val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,90,qfq"
-            val json = JSONObject(Http.get(url))
+            val json = TencentGuard.call("web.ifzq.gtimg.cn") { JSONObject(Http.get(url)) }
             val node = json.optJSONObject("data")?.optJSONObject("sh000001")
             val arr: JSONArray? = node?.optJSONArray("day") ?: node?.optJSONArray("qfqday")
             if (arr != null && arr.length() >= 60) {

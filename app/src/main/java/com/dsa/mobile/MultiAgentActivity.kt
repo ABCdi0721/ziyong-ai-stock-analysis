@@ -21,10 +21,11 @@ class MultiAgentActivity : BaseActivity() {
     private var name = ""
     private var done = false
     private var analyzing = false
-    private var riskStyle = MultiAgent.STYLE_CONSERVATIVE
+    private var riskStyle = MultiAgent.STYLE_AUTO
 
     private val stages = listOf(
-        "基本面分析师", "所属板块", "情绪分析师", "新闻分析师", "技术分析师",
+        "风格判别",
+        "基本面分析师", "大盘与板块", "情绪分析师", "新闻分析师", "技术分析师",
         "多头研究员", "空头研究员", "研究经理", "交易员", "风险管理", "组合经理"
     )
     private val stageRows = mutableMapOf<String, TextView>()
@@ -38,9 +39,11 @@ class MultiAgentActivity : BaseActivity() {
 
         code = intent.getStringExtra("code") ?: ""
         name = intent.getStringExtra("name") ?: code
-        riskStyle = intent.getStringExtra("riskStyle") ?: Prefs.maRiskStyle(this)
-        if (riskStyle != MultiAgent.STYLE_AGGRESSIVE) riskStyle = MultiAgent.STYLE_CONSERVATIVE
-        val styleLabel = if (riskStyle == MultiAgent.STYLE_AGGRESSIVE) "激进 · 左侧抄底" else "保守 · 顺势稳健"
+        // 传入值可能是旧存档口径（conservative/aggressive），统一归一后再回显
+        riskStyle = MultiAgent.normalizeStyle(
+            intent.getStringExtra("riskStyle") ?: Prefs.maRiskStyle(this)
+        )
+        val styleLabel = MultiAgent.styleTitle(riskStyle)
         binding.maTitle.text = "$name（$code）\n$styleLabel"
 
         stages.forEach { label ->
@@ -86,14 +89,18 @@ class MultiAgentActivity : BaseActivity() {
                 }
                 val r = Analyzer.analyze(bars, code)
                 val summary = Analyzer.buildAnalysisSummary(code, name, q, r)
-                // v2.9.4：带诊断信息的检索，失败原因要能显示出来（原来被静默吞掉）
-                val outcome = try {
-                    NewsApi.searchDetailed(
-                        this,
-                        listOf("$name $code", "$name 最新消息", "$name 公告")
-                    )
-                } catch (e: Exception) {
-                    NewsApi.Outcome(error = "检索异常：${e.message?.take(80) ?: "未知错误"}")
+                // v2.12.90：新闻检索开关关闭时跳过个股新闻检索，报告中如实标注「新闻检索已关闭」
+                val outcome = if (Prefs.newsEnabled(this)) {
+                    try {
+                        NewsApi.searchDetailed(
+                            this,
+                            listOf("$name $code", "$name 最新消息", "$name 公告")
+                        )
+                    } catch (e: Exception) {
+                        NewsApi.Outcome(error = "检索异常：${e.message?.take(80) ?: "未知错误"}")
+                    }
+                } else {
+                    NewsApi.Outcome(error = "新闻检索已关闭")
                 }
                 val news = outcome.items
                 val newsStatus = outcome.statusText()
@@ -107,7 +114,7 @@ class MultiAgentActivity : BaseActivity() {
                 val holding = Prefs.loadHolding(this, code)
                 val result = MultiAgent.run(
                     this, code, name, summary, news, newsStatus, holding,
-                    style = riskStyle
+                    style = riskStyle, bars = bars, quote = q
                 ) { label, status, detail ->
                     runOnUiThread { updateStage(label, status, detail) }
                 }
@@ -131,6 +138,11 @@ class MultiAgentActivity : BaseActivity() {
                         "全部阶段完成，$saveNote\n" +
                             "Token：输入 ${u.prompt}（缓存命中 ${u.cached} · $hit%）/ 输出 ${u.completion}，共 ${u.total}，${calls} 次调用$degradeNote"
                     done = true
+                    // v2.12.102：自动分析下以实际判定的交易侧回显并写入历史，报告正文另附判定依据
+                    val savedStyle = result.decidedStyle.ifBlank { riskStyle }
+                    if (result.decidedStyle.isNotBlank()) {
+                        binding.maTitle.text = "$name（$code）\n自动分析 → ${MultiAgent.styleTitle(savedStyle)}"
+                    }
                     val holdCost = if (holding != null && holding.valid) String.format("%.2f", holding.cost) else ""
                     val holdShares = if (holding != null && holding.valid) {
                         if (holding.shares == holding.shares.toLong().toDouble())
@@ -157,10 +169,12 @@ class MultiAgentActivity : BaseActivity() {
                                 holdCost = holdCost,
                                 holdShares = holdShares,
                                 holdCash = holdCash,
-                                riskStyle = riskStyle
+                                riskStyle = savedStyle
                             )
                         )
                     }
+                    // v2.12.83：分析完成震动提醒（开关在主题外观页；关闭则静默）
+                    Haptic.vibrateDone(this)
                     Notifier.showDone(
                         this, code, "multi",
                         "「$name」多智能体分析完成",
@@ -173,7 +187,7 @@ class MultiAgentActivity : BaseActivity() {
                             .putExtra("date", result.date)
                             .putExtra("report", reportText)
                             .putExtra("readonly", true)
-                            .putExtra("risk_style", riskStyle)
+                            .putExtra("risk_style", savedStyle)
                     )
                     startActivity(
                         Intent(this, ReportActivity::class.java)
@@ -184,7 +198,7 @@ class MultiAgentActivity : BaseActivity() {
                             .putExtra("date", result.date)
                             .putExtra("report", reportText)
                             .putExtra("readonly", true)
-                            .putExtra("risk_style", riskStyle)
+                            .putExtra("risk_style", savedStyle)
                     )
                     finish()
                 }
@@ -225,9 +239,15 @@ class MultiAgentActivity : BaseActivity() {
                 row.typeface = Typeface.DEFAULT_BOLD
             }
             "完成" -> {
-                row.text = "$label　✅ 完成"
+                // 风格判别这一行直接把判定结果写出来（右侧/左侧），其余行保持简洁
+                row.text = if (label == "风格判别" && detail.isNotBlank()) "$label　✅ $detail"
+                else "$label　✅ 完成"
                 row.setTextColor(0xFF2E7D32.toInt())
                 row.typeface = Typeface.DEFAULT_BOLD
+                if (label == "风格判别" && detail.isNotBlank()) {
+                    binding.maStatus.text = detail
+                    return
+                }
             }
             else -> {
                 row.text = "$label　$status"

@@ -98,6 +98,7 @@ class SettingsActivity : BaseActivity() {
         binding.etRiskWeight.setText(fmtTemp(Prefs.riskWeight(this).toDouble()))
         binding.etCostWeight.setText(fmtTemp(Prefs.costWeight(this).toDouble()))
         binding.etShortFactorW.setText(fmtTemp(Prefs.shortFactorWeight(this).toDouble()))
+        binding.etScreenConcurrency.setText(Prefs.screenConcurrency(this).toString())
         binding.etNewsBocha.setText(Prefs.bochaKeys(this))
         binding.etNewsTavily.setText(Prefs.tavilyKeys(this))
         binding.etNewsSerpapi.setText(Prefs.serpapiKeys(this))
@@ -113,7 +114,7 @@ class SettingsActivity : BaseActivity() {
             binding.etLlmTemperature,
             binding.etNewsBocha, binding.etNewsTavily, binding.etNewsSerpapi,
             binding.etNewsBrave, binding.etNewsMinimax, binding.etNewsSearxng,
-            binding.etRiskWeight, binding.etCostWeight, binding.etShortFactorW
+            binding.etRiskWeight, binding.etCostWeight, binding.etShortFactorW, binding.etScreenConcurrency
         ).forEach { et ->
             et.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -446,6 +447,11 @@ class SettingsActivity : BaseActivity() {
         val shortW = binding.etShortFactorW.text.toString().toFloatOrNull()
             ?.takeIf { it in 0f..1f } ?: Prefs.shortFactorWeight(this)
         Prefs.saveWeights(this, riskW, costW, shortW)
+
+        // v2.12.97：选股并发数，解析失败/越界保持旧值（1~64）
+        val conc = binding.etScreenConcurrency.text.toString().toIntOrNull()
+            ?.takeIf { it in 1..64 } ?: Prefs.screenConcurrency(this)
+        Prefs.saveScreenConcurrency(this, conc)
 
         Prefs.saveSettings(
             this,

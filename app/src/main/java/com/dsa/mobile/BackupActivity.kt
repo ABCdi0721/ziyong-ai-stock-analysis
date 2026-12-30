@@ -1,14 +1,27 @@
 package com.dsa.mobile
 
+import android.net.Uri
 import android.os.Bundle
+import android.app.AlertDialog
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import com.dsa.mobile.databinding.ActivityBackupBinding
 import org.json.JSONObject
 
-/** v2.12.15：WebDAV 备份与恢复页（数据源 / 新闻检索 / AI 模型配置与基础设置） */
+/** v2.12.15：WebDAV 备份与恢复页（数据源 / 新闻检索 / AI 模型配置与基础设置）；v2.12.87 起补充本地文件导出 / 恢复 */
 class BackupActivity : BaseActivity() {
 
     private lateinit var binding: ActivityBackupBinding
+
+    /** 导出备份：系统文件选择器创建一个 JSON 文件 */
+    private val createBackupDoc = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? -> if (uri != null) exportToUri(uri) }
+
+    /** 从本地文件恢复：系统选择器打开一个 JSON 备份 */
+    private val openBackupDoc = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? -> if (uri != null) importFromUri(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +44,12 @@ class BackupActivity : BaseActivity() {
         binding.btnTest.setOnClickListener { runTest() }
         binding.btnBackup.setOnClickListener { runBackup() }
         binding.btnRestore.setOnClickListener { runRestore() }
+        binding.btnLocalBackup.setOnClickListener {
+            createBackupDoc.launch(WebDav.backupFileName())
+        }
+        binding.btnLocalRestore.setOnClickListener {
+            openBackupDoc.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }
     }
 
     private fun readForm(): WebDavForm {
@@ -98,9 +117,89 @@ class BackupActivity : BaseActivity() {
                 runOnUiThread { setBusy(false, "备份内容暂不可用，请稍后重试") }
                 return@Thread
             }
-            val count = Prefs.restoreBackup(this, JSONObject(text!!))
+            val root = JSONObject(text!!)
             runOnUiThread {
-                setBusy(false, "已还原 $count 项设置，部分项返回后生效")
+                setBusy(false, "备份已下载，请选择恢复方式")
+                askRestoreMode(root)
+            }
+        }.start()
+    }
+
+    private fun setLocalBusy(busy: Boolean, status: String) {
+        binding.btnLocalBackup.isEnabled = !busy
+        binding.btnLocalRestore.isEnabled = !busy
+        binding.tvLocalStatus.text = status
+    }
+
+    /** 把当前全部设置与业务数据导出到用户选择的本地文件 */
+    private fun exportToUri(uri: Uri) {
+        setLocalBusy(true, "正在导出备份文件…")
+        Thread {
+            try {
+                val body = Prefs.exportBackup(this).toString()
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(body.toByteArray())
+                }
+                runOnUiThread {
+                    setLocalBusy(false, "备份文件已导出，可保存到手机或传输到其他设备")
+                    Toast.makeText(this, "导出完成", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { setLocalBusy(false, "导出失败：${e.message ?: "未知错误"}") }
+            }
+        }.start()
+    }
+
+    /** 从用户选择的本地备份文件还原设置与业务数据 */
+    private fun importFromUri(uri: Uri) {
+        setLocalBusy(true, "正在读取备份文件…")
+        Thread {
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader().use { it?.readText() }
+                if (!WebDav.isValidBackup(text)) {
+                    runOnUiThread { setLocalBusy(false, "备份文件不是本应用导出的合法备份，请重新选择") }
+                    return@Thread
+                }
+                val root = JSONObject(text!!)
+                val app = root.optJSONObject("meta")?.optString("app", "")
+                if (app?.isNotBlank() == true && app != "com.dsa.mobile") {
+                    runOnUiThread { setLocalBusy(false, "备份文件与本应用不匹配，已取消还原") }
+                    return@Thread
+                }
+                runOnUiThread { askRestoreMode(root) }
+            } catch (e: Exception) {
+                runOnUiThread { setLocalBusy(false, "恢复失败：${e.message ?: "未知错误"}") }
+            }
+        }.start()
+    }
+
+    /** v2.12.101：恢复前选择「覆盖」或「合并」 */
+    private fun askRestoreMode(root: JSONObject) {
+        AlertDialog.Builder(this)
+            .setTitle("选择恢复方式")
+            .setMessage(
+                "覆盖恢复：先清空本机现有数据再完整还原，结果与备份时完全一致（换机推荐）。\n\n" +
+                    "合并恢复：只写入备份中有的项，本机多出的数据（例如备份里没有的持仓记录）会保留。"
+            )
+            .setPositiveButton("覆盖恢复") { _, _ -> doRestore(root, true) }
+            .setNegativeButton("合并恢复") { _, _ -> doRestore(root, false) }
+            .setNeutralButton("取消") { _, _ -> setRestoring(false, "已取消恢复") }
+            .show()
+    }
+
+    /** 恢复期间同时锁住云端与本地两组按钮，避免并发操作 */
+    private fun setRestoring(busy: Boolean, status: String) {
+        setBusy(busy, status)
+        setLocalBusy(busy, status)
+    }
+
+    private fun doRestore(root: JSONObject, overwrite: Boolean) {
+        setRestoring(true, if (overwrite) "正在覆盖恢复…" else "正在合并恢复…")
+        Thread {
+            val r = Prefs.restoreBackup(this, root, overwrite)
+            val cleanHint = if (r.removed > 0) "，清理 ${r.removed} 项本机多余数据" else ""
+            runOnUiThread {
+                setRestoring(false, "已还原 ${r.restored} 项设置$cleanHint，部分项返回后生效")
                 Toast.makeText(this, "恢复完成", Toast.LENGTH_SHORT).show()
             }
         }.start()

@@ -209,6 +209,13 @@ class ThemeActivity : BaseActivity() {
         binding.swMascotGlobal.setOnCheckedChangeListener { _, checked ->
             Prefs.saveMascotGlobal(this, checked)
         }
+
+        // v2.12.83：分析完成震动提醒开关（切换时给一次轻反馈，不受该开关约束）
+        binding.swNotifyVibrate.isChecked = Prefs.notifyVibrate(this)
+        binding.swNotifyVibrate.setOnCheckedChangeListener { _, checked ->
+            Prefs.saveNotifyVibrate(this, checked)
+            Haptic.feedback(this)
+        }
     }
 
     private fun saveBgParams() {

@@ -49,6 +49,7 @@ object CacheCleaner {
         }
         ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
         SnapshotCache.clearMemory()
+        SnapshotCache.clearKline(ctx)
         val after = cacheSize(ctx)
         return (before - after).coerceAtLeast(0L)
     }

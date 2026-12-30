@@ -25,7 +25,9 @@ object StockSearchApi {
         val enc = URLEncoder.encode(q, "UTF-8")
         val url = "https://smartbox.gtimg.cn/s3/?v=2&q=$enc&t=all"
         val raw = try {
-            Http.get(url, mapOf("Referer" to "https://stockapp.finance.qq.com/"))
+            TencentGuard.call("smartbox.gtimg.cn") {
+                Http.get(url, mapOf("Referer" to "https://stockapp.finance.qq.com/"))
+            }
         } catch (e: Exception) {
             return emptyList()
         }

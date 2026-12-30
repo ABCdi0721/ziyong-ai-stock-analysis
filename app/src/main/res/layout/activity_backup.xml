@@ -177,9 +177,59 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="本地备份（导出到手机 / 从文件恢复）"
+            android:textColor="?attr/dsaText"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:lineSpacingExtra="4dp"
+            android:text="无需网络：把全部设置、自选股、持仓、自定义选股策略（含代码公式）与历史分析报告导出为一个备份文件；换手机或重装时，选择该文件即可还原。"
+            android:textColor="?attr/dsaText2"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_local_backup"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="导出备份文件"
+                app:backgroundTint="?attr/dsaPrimary" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_local_restore"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:text="从本地文件恢复"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tv_local_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:textColor="?attr/dsaText2"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingExtra="4dp"
-            android:text="备份内容：数据源 API 配置、新闻检索 API 配置、AI 模型配置，以及主题、标签、已添加的自选股列表、历史分析报告（含你收藏的 AI 报告及其收藏标记）、历史选股等基础设置；恢复时会一并还原自选股与收藏的 AI 报告。\n\n坚果云请在「账户信息 → 安全选项 → 第三方应用授权」生成授权码，账号填写登录邮箱；恢复将覆盖本机当前设置，建议先备份一次。"
+            android:text="备份内容：全部设置（数据源与新闻检索 API、AI 模型配置、选股并发数量、成交额截断开关、短线因子权重、多智能体分析方式（自动 / 隔夜）、震动提醒、主题外观与背景图参数等）、自选股列表、持仓记录（成本价 / 持股数 / 总资金 / 持有天数）、自定义选股策略（含代码公式源码）、历史分析报告（含收藏标记）、历史选股记录。\n\n不含内容：自定义背景图图片文件本身（换机后重新选一张即可）、行情快照与日 K 缓存、运行日志——这些都不随备份迁移。\n\n恢复方式：覆盖＝先清空本机数据再完整还原，结果与备份时完全一致；合并＝只写入备份中有的项，本机多出的数据保留。恢复前建议先备份一次。\n\n安全提示：备份文件中的坚果云授权码、各数据接口 Token 与 AI Key 均为明文，请勿把备份文件发送给他人或上传到公共网盘。\n\n坚果云请在「账户信息 → 安全选项 → 第三方应用授权」生成授权码，账号填写登录邮箱。"
             android:textColor="?attr/dsaText2"
             android:textSize="12sp" />
     </LinearLayout>

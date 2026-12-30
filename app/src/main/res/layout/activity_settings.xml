@@ -348,6 +348,28 @@
                 android:inputType="numberDecimal" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="选股并发数量（1~64，默认16；仅为最大并发上限，网速弱可调低）"
+            android:textColor="?attr/dsaText"
+            android:textSize="15sp" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            app:hintEnabled="false">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/et_screen_concurrency"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="16"
+                android:inputType="number" />
+        </com.google.android.material.textfield.TextInputLayout>
+
         <!-- v2.12.8：大盘页自动刷新策略 -->
         <TextView
             android:layout_width="match_parent"

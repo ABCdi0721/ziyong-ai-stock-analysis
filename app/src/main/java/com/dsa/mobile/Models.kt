@@ -252,7 +252,19 @@ data class ScreenStrategy(
     val turnoverMin: Double? = null, val turnoverMax: Double? = null,
     val changeMin: Double? = null, val changeMax: Double? = null,
     val amountMin: Double? = null,         // 成交额下限(元)
-    val excludeBoards: Set<String> = emptySet()  // 排除板块（boardGroup：STAR/CHINEXT/BSE/MAIN/OTHER）
+    val amountMax: Double? = null,         // 成交额上限(元)，v2.12.100 新增
+    val excludeBoards: Set<String> = emptySet(),  // 排除板块（boardGroup：STAR/CHINEXT/BSE/MAIN/OTHER）
+    // v2.12.85：非空表示「源码公式策略」——保存用户粘贴的通达信选股公式
+    val source: String? = null,
+    // v2.12.88：策略类型，"normal" 普通参数填写 / "formula" 代码公式；默认普通
+    val mode: String = "normal",
+    /**
+     * v2.12.100：普通策略的筛选口径（代码公式策略忽略此字段）
+     * - "cross"（默认）：纯截面筛选，因子分取前 60 直接出结果，快照信号只做展示不剔除
+     * - "snap"：等价「短线·今日买入」——因子分 Top100 拉日K，只保留买入/强烈买入，按快照综合分排序
+     * - "mix"：因子分 Top100 拉日K，按 因子分×shortFactorWeight + 快照综合分×(1-权重) 排序，不设信号硬门槛
+     */
+    val pipeline: String = "cross"
 )
 
 /** 历史选股单只股票（精简） */

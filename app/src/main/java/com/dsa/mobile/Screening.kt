@@ -221,6 +221,27 @@ object Screening {
             mvMin = 100.0,
             excludeBoards = setOf("CHINEXT", "STAR", "BSE")
         ),
+        // v2.12.81 龙头候选：大中市值板块领涨 + 中期趋势向上 + 资金活跃但未爆炒；
+        // 当日偏强但不追一字涨停，成交额有容量，量比/换手温和放大；按动量趋势 + 流动性领先打分。
+        // 端侧截面只能圈定强势候选，不保证为真正龙头；高位过热与极端爆量在稳定性/成本惩罚中扣分。
+        ScreenStrategy(
+            "龙头候选", 0.5,
+            priceMin = 3.0, priceMax = 150.0, mvMin = 80.0, mvMax = 3000.0,
+            peMin = 0.0, peMax = 150.0,
+            vrMin = 1.3, vrMax = 6.0,
+            turnoverMin = 2.0, turnoverMax = 15.0,
+            changeMin = 1.0, changeMax = 8.5, amountMin = 1.5e8
+        ),
+        // v2.12.84 布林突破·MA60多头：复刻通达信公式——BOLL(20,2) 位置上穿带宽阈值、
+        // MACD 柱抬升、排除前两日连续下跌、站上 MA60 且 MA60 向上；截面只做流动性兜底，
+        // 公式硬门槛在日K复核（[BollMa60Rule]）。
+        ScreenStrategy(
+            "布林突破·MA60多头", 0.55,
+            priceMin = 3.0, mvMin = 30.0,
+            peMin = 0.0, peMax = 200.0,
+            turnoverMin = 1.0, turnoverMax = 15.0,
+            changeMin = -1.0, changeMax = 8.0, amountMin = 6e7
+        ),
         // 自定义策略...（参数在 App 内编辑保存）
         ScreenStrategy("自定义策略...", 0.35)
     )
@@ -416,6 +437,22 @@ object Screening {
                 p.activityHighVr = 9.0; p.activityHighTurnover = 20.0
                 p.stabilityHotChange = 8.0; p.stabilityHighTurnover = 16.0; p.stabilityHighVr = 7.0
             }
+            "龙头候选" -> {
+                // 龙头：容忍当日偏强，中期 60 日趋势为主要动量；活跃度温和，极端爆量/高换手扣分防接力尾声
+                p.momentumChaseStart = 6.0; p.momentumChasePenalty = 12.0; p.momentumDownsideStart = -2.5
+                p.momentumOverheat = 48.0
+                p.activityIdealVr = 2.0; p.activityIdealTurnover = 4.5
+                p.activityHighVr = 7.0; p.activityHighTurnover = 16.0
+                p.stabilityHotChange = 7.5; p.stabilityHighTurnover = 14.0; p.stabilityHighVr = 6.0
+            }
+            "布林突破·MA60多头" -> {
+                // 右侧趋势跟随：站上 MA60 且均线向上，动量适度容忍；活跃度温和，极端爆量/高波动扣分
+                p.momentumChaseStart = 5.5; p.momentumChasePenalty = 13.0
+                p.momentumOverheat = 45.0
+                p.activityIdealVr = 1.8; p.activityIdealTurnover = 3.5
+                p.activityHighVr = 7.0; p.activityHighTurnover = 15.0
+                p.stabilityHotChange = 7.0; p.stabilityHighTurnover = 13.0; p.stabilityHighVr = 5.0
+            }
         }
         return p
     }
@@ -525,10 +562,33 @@ object Screening {
                 "activity" to 0.36, "momentum" to 0.30, "liquidity" to 0.18,
                 "stability" to 0.08, "reversal" to 0.05, "value" to 0.03
             )
-            else -> mapOf(
-                "value" to 0.22, "liquidity" to 0.18, "momentum" to 0.20,
-                "activity" to 0.15, "stability" to 0.12, "reversal" to 0.05
+            // 龙头候选：动量趋势 + 流动性领先主导，活跃度辅助，稳定性把关，反转/估值弱约束
+            "龙头候选" -> mapOf(
+                "momentum" to 0.34, "liquidity" to 0.24, "activity" to 0.18,
+                "stability" to 0.14, "reversal" to 0.06, "value" to 0.04
             )
+            // 布林突破·MA60多头：动量趋势主导，稳定性与流动性把关，活跃度辅助，反转/估值弱约束
+            "布林突破·MA60多头" -> mapOf(
+                "momentum" to 0.34, "stability" to 0.18, "liquidity" to 0.18,
+                "activity" to 0.16, "reversal" to 0.07, "value" to 0.07
+            )
+            else -> {
+                // v2.12.100：自定义普通策略按 techWeight 重分配「技术面（动量/活跃度/反转）」与「基本面+流动性+稳定性」的权重。
+                // 内置策略各自的权重表保持原样，不受此字段影响，避免改动既有选股结果。
+                val base = mapOf(
+                    "value" to 0.22, "liquidity" to 0.18, "momentum" to 0.20,
+                    "activity" to 0.15, "stability" to 0.12, "reversal" to 0.05
+                )
+                val techKeys = setOf("momentum", "activity", "reversal")
+                val tech = base.filterKeys { it in techKeys }
+                val rest = base.filterKeys { it !in techKeys }
+                val techSum = tech.values.sum()
+                val restSum = rest.values.sum()
+                val tw = (if (strategy.techWeight.isNaN()) 0.35 else strategy.techWeight).coerceIn(0.0, 1.0)
+                if (techSum <= 0.0 || restSum <= 0.0) base
+                else tech.mapValues { it.value / techSum * tw } +
+                    rest.mapValues { it.value / restSum * (1.0 - tw) }
+            }
         }
         val total = raw.values.sum()
         return raw.mapValues { it.value / total }
@@ -553,6 +613,7 @@ object Screening {
             s.changeMin?.let { if (st.changePct < it) return@filter false }
             s.changeMax?.let { if (st.changePct > it) return@filter false }
             s.amountMin?.let { if (st.amount < it) return@filter false }
+            s.amountMax?.let { if (st.amount > it) return@filter false }
             true
         }
     }
