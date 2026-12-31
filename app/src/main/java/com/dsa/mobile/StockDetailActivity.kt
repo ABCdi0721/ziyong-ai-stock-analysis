@@ -3,6 +3,10 @@ package com.dsa.mobile
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -311,6 +315,8 @@ class StockDetailActivity : BaseActivity() {
             try {
                 val q = TencentApi.fetchQuote(code)
                 val bars = fetchKline()
+                // v2.12.105：详情页拿到的日K写回当日缓存，自选列表的支撑/压力随后复用同一份，两处数字保持一致
+                if (bars.size >= 20) SnapshotCache.putKline(this, code, bars)
                 val idxBars = fetchIndexBars()
                 val r = Analyzer.analyze(bars, code)
                 runOnUiThread {
@@ -386,6 +392,7 @@ class StockDetailActivity : BaseActivity() {
         dailyBars = bars
         currentPeriod = Period.DAY
         highlightPeriod(1)
+        bindLevels(q.price, bars)
 
         binding.indTrend.text =
             "趋势：${Analyzer.TREND_ZH[r.trendStatus]}（${r.maAlignment}）强度 ${r.trendStrength.toInt()}"
@@ -414,6 +421,41 @@ class StockDetailActivity : BaseActivity() {
                 r.riskFactors.forEach { append("  $it\n") }
             }
         }
+    }
+
+    // ---- v2.12.105 支撑 / 压力（详情页与自选列表同口径）----
+
+    /**
+     * 详情页行情卡下方补支撑 / 压力：算法与自选列表完全一致（[PriceLevels.compute]），
+     * 用现价对着日K取最近的技术位，取不到时退回「--」不占位。
+     */
+    private fun bindLevels(price: Double, bars: List<KLineBar>) {
+        val lv = PriceLevels.compute(bars, price)
+        binding.detailSupport.text = levelsText("支撑", lv?.support, 0xFF43A047.toInt())
+        binding.detailResistance.text = levelsText("压力", lv?.resistance, 0xFFE53935.toInt())
+        if (lv == null) {
+            binding.detailSupport.contentDescription = null
+            binding.detailResistance.contentDescription = null
+        } else {
+            binding.detailSupport.contentDescription =
+                String.format("支撑 %.2f，依据 %s", lv.support, lv.supportBasis)
+            binding.detailResistance.contentDescription =
+                String.format("压力 %.2f，依据 %s", lv.resistance, lv.resistanceBasis)
+        }
+    }
+
+    /** 「标签 + 数值」，标签跟次级文字色，数值上色加粗 */
+    private fun levelsText(label: String, value: Double?, color: Int): CharSequence {
+        if (value == null || value <= 0) return "$label --"
+        val num = String.format("%.2f", value)
+        val text = "$label $num"
+        val s = SpannableString(text)
+        val start = text.indexOf(num)
+        if (start >= 0) {
+            s.setSpan(ForegroundColorSpan(color), start, start + num.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            s.setSpan(StyleSpan(Typeface.BOLD), start, start + num.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return s
     }
 
     // ---- v2.12.6 热股榜 ----
